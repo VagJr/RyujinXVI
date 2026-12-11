@@ -81,6 +81,14 @@ lto = "thin"
 [profile.diag]
 inherits = "release"
 
+# This PC's build (compilar-vodka-mod.ps1): fat LTO, one codegen unit, no
+# debug lines; with this processor's instructions (-Ctarget-cpu=native).
+[profile.fast]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+debug = false
+
 # The profiling build: release code generation plus the `tracy` feature
 # (`cargo build --profile tracy -p larp --features tracy`), in its own
 # folder beside release and diag.
