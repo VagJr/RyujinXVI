@@ -722,6 +722,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             lists
         };
         larp_tracy::title_thread_name("title: submits");
+        crate::cores::title_submitter();
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
         #[cfg(feature = "diagnostics")]
         crate::passes::submitted(

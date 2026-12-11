@@ -547,6 +547,12 @@ pub(crate) struct State {
 }
 
 /// Free-threaded D3D12 `IUnknown` hold buffered on `State` until list close/cut.
+/// Whether a list notes the names of the pipelines it uses (see `State::bind`).
+fn pipeline_names() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| cfg!(feature = "diagnostics") || !std::env::var("LARP_OPT_PIPELINE_NAMES").is_ok_and(|v| v.trim() == "0"))
+}
+
 pub(crate) struct KeptUnk(pub(crate) usize, pub(crate) windows::core::IUnknown);
 // SAFETY: D3D12 PSO and root-signature COM interfaces are free-threaded.
 unsafe impl Send for KeptUnk {}
@@ -3815,6 +3821,7 @@ impl State {
         if list.pass_state_left() {
             self.mark_replay_needed(true);
         }
+        let z = larp_tracy::zone_fine!("bind: replay and marks");
         if !compute {
             self.flush_replay(list);
         }
@@ -3830,9 +3837,12 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         self.watch_picks(p, compute);
+        drop(z);
+        let z = larp_tracy::zone_fine!("bind: heaps, root signature, pipeline");
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
         if self.host_heaps != self.heaps {
+            let _z = larp_tracy::zone_fine!("bind: set heaps");
             let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
             let mut count = 0;
             for heap in self
@@ -3852,6 +3862,7 @@ impl State {
         }
         let root = p.root.as_raw() as usize;
         if self.host_roots[usize::from(compute)] != root {
+            let _z = larp_tracy::zone_fine!("bind: set root signature");
             // SAFETY: an open list and a live root signature.
             unsafe {
                 if compute {
@@ -3875,6 +3886,7 @@ impl State {
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
         if self.host_pipeline != p.pso.as_raw() as usize {
+            let _z = larp_tracy::zone_fine!("bind: set pipeline");
             let list_id = list.id();
             if self.kept_list != list_id {
                 self.kept_list = list_id;
@@ -3882,15 +3894,22 @@ impl State {
                 self.noted_pipelines.clear();
                 self.kept_unk.clear();
             }
-            // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(&p.pso) };
+            {
+                let _z = larp_tracy::zone_fine!("set pipeline: the driver's call");
+                // SAFETY: an open list and a live pipeline.
+                unsafe { l.SetPipelineState(&p.pso) };
+            }
             self.host_pipeline = p.pso.as_raw() as usize;
-            if self.noted_pipelines.insert(self.host_pipeline) {
+            // The pipelines' names a list used are for the reports of a
+            // failed or slow submission only: noted unless `LARP_OPT_PIPELINE_NAMES=0`
+            // or in a diagnostics build (a lock and a shared count each).
+            if pipeline_names() && self.noted_pipelines.insert(self.host_pipeline) {
                 list.used_pipeline(&p.name);
             }
             // The title may release the pipeline before it submits the list.
             self.keep_unk(list, self.host_pipeline, p.pso_unk.as_ref());
         }
+        drop(z);
         // Hoist per-draw invariant view-heap and live-serial setup once across
         // all stages (VS/MS + PS) instead of repeating it 2–3× per draw.
         let list_ctx = if p.stages.iter().any(|s| s.plan.lists) {
@@ -3947,6 +3966,7 @@ impl State {
             // its view tables through lists (`t<SLOT_TABLES>`).
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
+            let z = larp_tracy::zone_fine!("bind: table lists");
             let list_view = if plan.lists {
                 self.table_lists(list, t, plan, compute, list_ctx, &mut made)
             } else {
@@ -3957,6 +3977,7 @@ impl State {
                 self.sampler_tables(list, &plan.table_used, compute);
                 None
             };
+            drop(z);
             #[cfg(feature = "diagnostics")]
             crate::nullviews::end(stage.shader.stage, &stage.shader.hash);
             STORES.set(true);
@@ -3986,6 +4007,7 @@ impl State {
             } else {
                 None
             };
+            let z = larp_tracy::zone_fine!("bind: user data");
             if let Some((param, dwords)) = stage.user_data {
                 let dwords = dwords as usize;
                 let mut stack_values = [0u32; 64];
@@ -4031,6 +4053,8 @@ impl State {
                 }
             }
             self.scratch.made = made;
+            drop(z);
+            let _z = larp_tracy::zone_fine!("bind: root views");
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; larp_shader::emit::sites::RTAS_VIEWS as usize];
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
@@ -6199,7 +6223,9 @@ impl State {
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
+            let z = larp_tracy::zone_fine!("tables: stand (a list built or its owed work done)");
             let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &mut built);
+            drop(z);
             // Extract standing-list metadata directly from `built` before
             // putting it back, avoiding a redundant third `built_ref` lookup.
             let len = built.words.len();
@@ -6309,6 +6335,7 @@ impl State {
         }
         // The stage's own lists, together.
         if !words.is_empty() {
+            let _z = larp_tracy::zone_fine!("tables: the stage's own lists put");
             let (chunk, offset) = self.put(list, heap_key, host, words)?;
             for p in starts.iter_mut() {
                 if let Source::Own(start) = p.source {
@@ -6496,6 +6523,7 @@ impl State {
                 let e = built.entries[i];
                 let k = e & tablefill::INDEX;
                 let title = title(k);
+                let _z = larp_tracy::zone_fine!("stand: an entry built");
                 let record = title.map_or([0; 4], |_| crate::descriptor::record_words(handle(k)));
                 // The entry of the list before, if its word was found from
                 // this very record; and whether its word names bytes by
@@ -6555,6 +6583,7 @@ impl State {
             }
             built.owe();
             if changed {
+                let _z = larp_tracy::zone_fine!("stand: the built list put");
                 (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words)?;
             }
             (built.part, built.list, built.live, built.heap, built.writes) =
@@ -6648,6 +6677,7 @@ impl State {
         }
         // The work owed by the entries this stage reads: those it names,
         // then those the bind selects beside them.
+        let _zw = larp_tracy::zone_fine!("stand: owed work of a standing list");
         let mut worked = 0;
         let mut work = |state: &mut Self, built: &mut Built, k: u32| {
             let i = usize::from(built.at[k as usize]) - 1;
@@ -8229,6 +8259,7 @@ fn readable(
     view: &View,
     staged: Option<&crate::descriptor::stage::Taken>,
 ) -> Option<Steady> {
+    let _z = larp_tracy::zone_fine!("entry: memory made readable");
     #[cfg(feature = "diagnostics")]
     use crate::descriptor::host::drawstat;
     #[cfg(feature = "diagnostics")]

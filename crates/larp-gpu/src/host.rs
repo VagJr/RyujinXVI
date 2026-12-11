@@ -1569,6 +1569,7 @@ pub(crate) fn frame_thread() {
     if let Some(start) = ON_FRAME_THREAD.get() {
         start();
     }
+    crate::cores::frame_thread();
 }
 
 /// Ends the run on a host GPU failure: what failed, the removal reason and
@@ -6919,6 +6920,7 @@ impl Host {
             Some(list) => list,
             None => self.closed_list(kind)?,
         };
+        let _z = larp_tracy::zone_fine!("host call: a list of ours opened (allocator reset)");
         match crate::submitzones::host(|| crate::allocators::open(kind, &list)) {
             Ok(lease) => Some((lease, list)),
             Err(e) => {
@@ -7342,6 +7344,7 @@ impl Host {
             Some(list) => list,
             None => self.closed_list(crate::allocators::COPY)?,
         };
+        let _z = larp_tracy::zone_fine!("host call: a copy list opened (allocator reset)");
         match crate::submitzones::host(|| crate::allocators::open(crate::allocators::COPY, &list)) {
             Ok(lease) => Some((lease, list)),
             Err(e) => {
@@ -10441,6 +10444,7 @@ impl Host {
         };
         if late {
             crate::submitzones::to(crate::submitzones::Place::Execute);
+            let _z = larp_tracy::zone_fine!("host call: the lists executed and signalled");
             let signalled = crate::submitzones::host(|| {
                 // The compute queue's lists and the relay's fetch go to the
                 // queues one at a time ([`Host::behind_fetch`]).
@@ -11230,7 +11234,10 @@ impl HostList {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         leases[side] = None;
         let kind = if self.compute { crate::allocators::COMPUTE } else { crate::allocators::DIRECT };
-        let lease = crate::submitzones::host(|| crate::allocators::open(kind, list))?;
+        let lease = {
+            let _z = larp_tracy::zone_fine!("host call: a title list opened (allocator reset)");
+            crate::submitzones::host(|| crate::allocators::open(kind, list))?
+        };
         leases[side] = Some(lease);
         Ok(())
     }

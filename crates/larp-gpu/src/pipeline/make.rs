@@ -1638,6 +1638,8 @@ pub(super) fn sync_worker_priority(bulk: bool, current_bulk: &mut Option<bool>) 
         let prio = if bulk { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
         let _ = SetThreadPriority(GetCurrentThread(), prio);
     }
+    // In the world the frame does not wait for these: the efficient cores (`crate::cores`).
+    crate::cores::prefer(if bulk { crate::cores::Class::Any } else { crate::cores::Class::Efficient }, false);
 }
 
 /// Opt-in driver shader compiler thread throttling (`LARP_THROTTLE_NV_COMPILER=1`).

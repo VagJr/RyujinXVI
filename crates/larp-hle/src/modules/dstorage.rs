@@ -587,6 +587,9 @@ fn work(scheduler: &'static Scheduler) {
             windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL,
         );
     }
+    // Decompression on the efficient cores of a hybrid processor, off the
+    // performance cores the frame's translation runs on (`larp_gpu::cores`).
+    larp_gpu::cores::prefer(larp_gpu::cores::Class::Efficient, false);
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {

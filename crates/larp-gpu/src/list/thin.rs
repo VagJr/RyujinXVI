@@ -237,6 +237,7 @@ impl Front {
 
     /// Begins a recording, with `pipeline` bound.
     pub(super) fn begin(&mut self, kind: u32, pipeline: This) {
+        crate::cores::title_recorder();
         self.leave();
         let recording = Arc::new(Recording::new(kind));
         self.recording = Some(recording);
@@ -689,6 +690,8 @@ fn start() {
     for i in 0..n {
         let worker = move || {
             TRANSLATOR.set(true);
+            // The frame waits for these: performance cores, above normal (`crate::cores`).
+            crate::cores::prefer(crate::cores::Class::Fast, true);
             SHARD.set(i.min(MOST_THREADS - 1));
             loop {
                 let recording = {
