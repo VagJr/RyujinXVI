@@ -1,0 +1,12 @@
+RyujinXVI 1.0 - port do VODKA 0.5.4 (fork do larp). Licenca GPL-3.0. Tudo explicado no README.md.
+
+1. Coloque nesta pasta o vodka-win64.zip do VODKA 0.5.4 (sem extrair):
+   https://github.com/skuza-oss/vodka/releases/tag/v0.5.4
+2. Abra opcoes.ini e preencha pasta_do_jogo (a pasta com game_scarlett_master.exe).
+   CPU Intel 12a-14a geracao: nucleos_hibridos = sim, prioridade_quadro = sim,
+   workers_pipelines = <numero de nucleos E>.
+3. (opcional) otimizar-windows.cmd, uma vez.
+4. jogar.cmd
+
+Para comparar com o oficial: jogar-vodka-oficial.cmd e depois comparar-logs.cmd.
+Nenhum arquivo do jogo vem aqui: use a sua propria copia.

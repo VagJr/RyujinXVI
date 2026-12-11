@@ -33,3 +33,13 @@ node_modules/
 /logs/
 /saves/
 /storage/
+
+# RyujinXVI (pasta do kit: o que cada PC gera ou baixa)
+/ryujinxvi/dados*/
+/ryujinxvi/cache/
+/ryujinxvi/logs/
+/ryujinxvi/app/
+/ryujinxvi/app-tracy/
+/ryujinxvi/vodka-oficial/
+/ryujinxvi/vodka-win64.zip
+/target-*/

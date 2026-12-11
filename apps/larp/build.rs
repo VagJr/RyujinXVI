@@ -36,14 +36,18 @@ fn main() {
     build_id();
 }
 
-/// Embeds `VODKA_BUILD_ID` (set by `scripts/build-release.ps1` to the commit
+/// Embeds `RYUJINXVI_BUILD_ID` (or VODKA's `VODKA_BUILD_ID`) (set by `scripts/build-release.ps1` to the commit
 /// and a per-build nonce; `dev` otherwise) as `BUILD_ID` in `main.rs`. The
 /// release script looks for that exact text in the executable it packages,
 /// so it cannot ship an executable left over from an earlier build.
 fn build_id() {
+    println!("cargo:rerun-if-env-changed=RYUJINXVI_BUILD_ID");
     println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");
-    let id = std::env::var("VODKA_BUILD_ID").ok().filter(|v| !v.is_empty());
-    println!("cargo:rustc-env=VODKA_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
+    let id = std::env::var("RYUJINXVI_BUILD_ID")
+        .or_else(|_| std::env::var("VODKA_BUILD_ID"))
+        .ok()
+        .filter(|v| !v.is_empty());
+    println!("cargo:rustc-env=RYUJINXVI_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
 }
 
 /// A replacement's stage names and dxc's target profiles.

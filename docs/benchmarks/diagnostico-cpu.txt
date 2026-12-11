@@ -1,0 +1,54 @@
+﻿=== Diagnostico 2026-12-10 23:39:32
+CPU: 13th Gen Intel(R) Core(TM) i5-13400F | nucleos 10 threads 16 | clock base 2500 MHz
+
+=== Memoria (pentes)
+Controller0-ChannelA-DIMM0 | 16 GB | configurado 2600 MT/s | nominal 2600 MT/s | Kingston KHX2666C16/16G      
+Controller1-ChannelA-DIMM0 | 8 GB | configurado 2600 MT/s | nominal 2600 MT/s | Corsair CMK32GX4M4A2666C16  
+RAM livre agora: 7,3 GB de 23,8 GB | commit livre 28,8 GB
+
+=== Seguranca baseada em virtualizacao (VBS / Integridade da memoria)
+VBS status: 2 (0=desligado 1=configurado 2=RODANDO)
+Servicos rodando: 0 (2=Integridade da memoria/HVCI)
+Hypervisor presente: True
+
+=== Energia e Windows
+GUID do Esquema de Energia: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (Alto desempenho)
+Modo de jogo (AutoGameModeEnabled): 1
+HAGS (HwSchMode, 2=ligado): 2
+Windows: Microsoft Windows 11 Pro build 26300
+
+=== Clock real dos nucleos durante 20 s (% do clock base; 100% = 2500 MHz)
+thread 0,0   clock  163% (~4.075 MHz) | uso  158%
+thread 0,1   clock  163% (~4.075 MHz) | uso  158%
+thread 0,2   clock  163% (~4.075 MHz) | uso  155%
+thread 0,3   clock  163% (~4.075 MHz) | uso  158%
+thread 0,4   clock  163% (~4.075 MHz) | uso  158%
+thread 0,5   clock  163% (~4.075 MHz) | uso  157%
+thread 0,6   clock  163% (~4.075 MHz) | uso  156%
+thread 0,7   clock  163% (~4.075 MHz) | uso  157%
+thread 0,8   clock  163% (~4.075 MHz) | uso  158%
+thread 0,9   clock  163% (~4.075 MHz) | uso  158%
+thread 0,10  clock  163% (~4.075 MHz) | uso  156%
+thread 0,11  clock  163% (~4.075 MHz) | uso  156%
+thread 0,12  clock  132% (~3.295 MHz) | uso  121%
+thread 0,13  clock  132% (~3.293 MHz) | uso  120%
+thread 0,14  clock  132% (~3.293 MHz) | uso  123%
+thread 0,15  clock  132% (~3.293 MHz) | uso  126%
+
+=== Threads do vodka.exe que mais gastam CPU (10 s)
+thread   8260:  87,3% de um nucleo
+thread   9160:  86,1% de um nucleo
+thread   9696:  85,8% de um nucleo
+thread   6340:  85,0% de um nucleo
+thread   9516:  76,3% de um nucleo
+thread   5308:  63,3% de um nucleo
+thread   8936:  57,2% de um nucleo
+thread   5400:  54,7% de um nucleo
+thread  11444:  49,2% de um nucleo
+thread  14416:  43,8% de um nucleo
+thread  15140:  38,6% de um nucleo
+thread   9952:  32,5% de um nucleo
+thread  13736:  31,3% de um nucleo
+thread  12360:  29,2% de um nucleo
+thread    448:  28,4% de um nucleo
+total do processo: 1.467% de um nucleo (148 threads)
