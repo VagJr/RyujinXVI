@@ -8,5 +8,8 @@ RyujinXVI 1.0 - port do VODKA 0.5.4 (fork do larp). Licenca GPL-3.0. Tudo explic
 3. (opcional) otimizar-windows.cmd, uma vez.
 4. jogar.cmd
 
+Dica: copie opcoes.ini para opcoes-deste-pc.ini e edite a copia: ela vale no lugar do opcoes.ini e
+nao e substituida quando voce atualizar o RyujinXVI.
+
 Para comparar com o oficial: jogar-vodka-oficial.cmd e depois comparar-logs.cmd.
 Nenhum arquivo do jogo vem aqui: use a sua propria copia.

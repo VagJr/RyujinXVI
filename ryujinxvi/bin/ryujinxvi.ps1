@@ -18,7 +18,10 @@ $opt = @{
     envio_peso = 'vodka'; envio_partes = 'vodka'; rt_rapido = 'nao'
     medir = 'nao'; medir_excecoes = 'nao'
 }
-$ini = Join-Path $kit 'opcoes.ini'
+# opcoes-deste-pc.ini (fora do git), se existir, vale no lugar do opcoes.ini.
+$ini = Join-Path $kit 'opcoes-deste-pc.ini'
+if (-not (Test-Path -LiteralPath $ini)) { $ini = Join-Path $kit 'opcoes.ini' }
+Write-Host "opcoes: $ini"
 foreach ($line in Get-Content -LiteralPath $ini -ErrorAction SilentlyContinue) {
     if ($line -match '^\s*([a-z_]+)\s*=\s*(.*?)\s*$') { $opt[$Matches[1]] = $Matches[2] }
 }

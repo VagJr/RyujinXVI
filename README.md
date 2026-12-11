@@ -81,7 +81,8 @@ recomendações com o raciocínio por trás, não medições.
    `vodka.exe` oficial usado para comparar. O script confere o SHA-256 publicado
    (`390db9da…4381`).
 3. Abra o `ryujinxvi\opcoes.ini` e preencha `pasta_do_jogo =` com a pasta que tem o
-   `game_scarlett_master.exe`.
+   `game_scarlett_master.exe`. Dica: copie o arquivo para `opcoes-deste-pc.ini` e edite a cópia. Se ela
+   existir, vale no lugar do `opcoes.ini` e não é substituída quando você atualizar o RyujinXVI.
 4. Opcional: rode `otimizar-windows.cmd` uma vez. Ele pede administrador e faz quatro coisas:
    - desliga o power throttling;
    - escolhe a GPU de alto desempenho;
