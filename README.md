@@ -148,8 +148,8 @@ emulador, caso você queira usar sem o script.
 | Opção | Padrão | O que faz |
 |---|---|---|
 | `pasta_do_jogo` | (vazio) | **Obrigatória.** A pasta com o `game_scarlett_master.exe`. |
-| `pasta_dados` | `dados` | Saves e o `settings.ini` do jogo (`LARP_DATA_DIR`). O oficial usa `dados-oficial`. |
-| `pasta_cache` | `cache` | Cache de shaders e pipelines (`LARP_CACHE_DIR`). É o mesmo para port e oficial, para não compilar tudo duas vezes. |
+| `pasta_dados` | `%LOCALAPPDATA%\RyujinXVI\dados` | Saves e o `settings.ini` do jogo (`LARP_DATA_DIR`). O oficial usa `<pasta_dados>-oficial`. **Não pode ficar dentro do repositório clonado**: o emulador recusa dados dentro de uma pasta de código-fonte e fecha com "refusing to use ... inside the larp source tree". |
+| `pasta_cache` | `%LOCALAPPDATA%\RyujinXVI\cache` | Cache de shaders e pipelines (`LARP_CACHE_DIR`). É o mesmo para port e oficial, para não compilar tudo duas vezes. Mesma regra: fora do repositório. |
 
 ### 4.2 Jogo
 

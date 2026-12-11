@@ -9,7 +9,7 @@ $kit = Split-Path -Parent $PSScriptRoot
 
 # --- 1. Opcoes -------------------------------------------------------------------------------
 $opt = @{
-    pasta_do_jogo = ''; pasta_dados = 'dados'; pasta_cache = 'cache'
+    pasta_do_jogo = ''; pasta_dados = '%LOCALAPPDATA%\RyujinXVI\dados'; pasta_cache = '%LOCALAPPDATA%\RyujinXVI\cache'
     console = 's'; frame_rate = 'jogo'; resolucao = 'jogo'; dlss_modelo = 'k'; graficos = 'manual'
     segurar_lod = 'sim'; instrucoes_amd = 'sim'; nomes_pipelines = 'nao'
     nucleos = 'todos'; nucleos_hibridos = 'nao'; prioridade_quadro = 'nao'; tradutores = 'auto'
@@ -25,7 +25,13 @@ Write-Host "opcoes: $ini"
 foreach ($line in Get-Content -LiteralPath $ini -ErrorAction SilentlyContinue) {
     if ($line -match '^\s*([a-z_]+)\s*=\s*(.*?)\s*$') { $opt[$Matches[1]] = $Matches[2] }
 }
-function Pasta($valor) { if ([IO.Path]::IsPathRooted($valor)) { $valor } else { Join-Path $kit $valor } }
+# Caminho de uma opcao: variaveis do Windows (%LOCALAPPDATA%...) expandidas; relativo = dentro desta pasta.
+# O emulador recusa dados e cache dentro de uma pasta de codigo-fonte (o repositorio clonado): por isso
+# o padrao fica em %LOCALAPPDATA%\RyujinXVI.
+function Pasta($valor) {
+    $valor = [Environment]::ExpandEnvironmentVariables($valor)
+    if ([IO.Path]::IsPathRooted($valor)) { $valor } else { Join-Path $kit $valor }
+}
 
 # --- 2. O jogo ---------------------------------------------------------------------------------
 if (-not $opt['pasta_do_jogo']) { throw 'Preencha pasta_do_jogo no opcoes.ini (a pasta com game_scarlett_master.exe).' }
