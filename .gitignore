@@ -42,3 +42,5 @@ node_modules/
 /ryujinxvi/vodka-win64.zip
 /target-*/
 /ryujinxvi/opcoes-deste-pc.ini
+/ryujinxvi/dados*/
+/ryujinxvi/cache/
