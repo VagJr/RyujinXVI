@@ -241,7 +241,20 @@ fn submit_cut(this: This, lists: &[This]) {
     if crate::submitahead::on() {
         let began = std::time::Instant::now();
         let ahead = Ahead::take(this, lists);
-        crate::dlssfg::submitted(lists);
+        if present_ahead() {
+            // 6.4: com o present na fila da thread de envio, quais dados (movimento, profundidade,
+            // camera) a geracao de quadros usa e decidido na mesma fila, na ordem: antes o jogo os
+            // trocava pelos do quadro seguinte (ja na thread dele) antes de o present deste rodar,
+            // e os quadros gerados saiam com os dados do quadro errado (serrilhado e borrao em
+            // movimento).
+            let keys: Vec<usize> = lists.iter().map(|&l| l as usize).collect();
+            crate::submitahead::push_call(move || {
+                let lists: Vec<This> = keys.iter().map(|&k| k as This).collect();
+                crate::dlssfg::submitted(&lists);
+            });
+        } else {
+            crate::dlssfg::submitted(lists);
+        }
         crate::submitahead::push_lists(ahead, began);
         return;
     }
@@ -774,6 +787,7 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 extern "system" fn release(this: This) -> u32 {
     let left = object::release_boxed_held::<Queue, _>(this, || {
         crate::submitahead::drain(crate::submitahead::Drain::Release);
+        crate::driverline::drain();
         let one = releasing(Releaser::Queue);
         let mut waiting = lock(&WAITING);
         waiting.retain(|&q| q != this as usize);
@@ -788,6 +802,24 @@ extern "system" fn release(this: This) -> u32 {
     left
 }
 
+/// 7.0 `LARP_SUBMIT_AHEAD_THIN=1`: a espera pela traducao sai da thread da title.
+fn thin_core() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(
+            std::env::var("LARP_SUBMIT_AHEAD_THIN").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "sim")
+        ) && crate::submitahead::on();
+        if on {
+            tracing::info!(
+                "nucleo de traducao: a title fecha as listas e segue; espera da traducao, preparo e envio na \
+                 larp-submit-ahead (LARP_SUBMIT_AHEAD_THIN)"
+            );
+        }
+        on
+    })
+}
+
 /// Runs the lists' host lists and waits for them (decision 0007). A queue
 /// that waits for a fence keeps them until the fence is reached.
 extern "system" fn execute(this: This, count: u32, lists: *const This) {
@@ -798,6 +830,47 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
+        // 7.0 nucleo de traducao (`LARP_SUBMIT_AHEAD_THIN=1`, com `LARP_SUBMIT_AHEAD`):
+        // a title so fecha as listas e segue; a espera pela traducao, o preparo e
+        // a submissao rodam em ordem na larp-submit-ahead. Fences e presents
+        // continuam na mesma fila, entao a title ve a mesma ordem.
+        if !this.is_null()
+            && crate::submitahead::on()
+            && crate::list::thin_on()
+            && thin_core()
+            && crate::list::thin_all_front(lists)
+        {
+            larp_tracy::title_thread_name("title: submits");
+            crate::cores::title_submitter();
+            match crate::list::thin_core_begin(lists) {
+                Ok(begun) => {
+                    let queue_at = this as usize;
+                    crate::submitahead::push_call(move || {
+                        let this = queue_at as This;
+                        let finished = crate::list::thin_submit_finish(begun);
+                        let made: Vec<This> = finished.lists.iter().map(|&l| l as This).collect();
+                        if made.is_empty() {
+                            return;
+                        }
+                        // As gravacoes (e as listas nossas delas) vivem ate o destaque.
+                        let ahead = Ahead::take(this, &made);
+                        crate::dlssfg::submitted(&made);
+                        drop(finished);
+                        ahead.run();
+                    });
+                    return;
+                }
+                Err(begun) => {
+                    // Reescrita de tabela em andamento: termina aqui, como antes.
+                    let finished = crate::list::thin_submit_finish(begun);
+                    let made: Vec<This> = finished.lists.iter().map(|&l| l as This).collect();
+                    let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
+                    submit_cut(this, &made);
+                    drop(finished);
+                    return;
+                }
+            }
+        }
         // Lists whose calls are written down: the lists of ours made from them.
         let made;
         let lists = if crate::list::thin_on() {
@@ -807,6 +880,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             lists
         };
         larp_tracy::title_thread_name("title: submits");
+        crate::cores::title_submitter();
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
         #[cfg(feature = "diagnostics")]
         crate::passes::submitted(
@@ -1111,7 +1185,106 @@ extern "system" fn present(
     larp_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+    // 6.0 (LARP_PRESENT_AHEAD): o present entra na fila da thread de envio,
+    // atras das submissoes do quadro, e o jogo ja segue para o proximo quadro
+    // em vez de esperar aqui o preparo de todas elas e o present. No maximo um
+    // present na fila: o proximo espera o anterior terminar.
+    if present_ahead() {
+        let resolved = resolve_planes(planes, plane_parameters);
+        present_wait_previous();
+        PRESENTS_PUSHED.fetch_add(1, Ordering::SeqCst);
+        crate::submitahead::push_call(move || {
+            present_now(resolved);
+            let mut done = PRESENTS_DONE.lock().unwrap_or_else(|e| e.into_inner());
+            *done += 1;
+            drop(done);
+            PRESENT_RAN.notify_all();
+        });
+        return S_OK;
+    }
     crate::submitahead::drain(crate::submitahead::Drain::Present);
+    present_now(resolve_planes(planes, plane_parameters));
+    S_OK
+}
+
+/// As texturas de um present, achadas na thread do jogo (os ponteiros dos
+/// planos sao da memoria do titulo): a base e as que vao por cima.
+struct PresentPlanes {
+    base: Option<std::sync::Arc<crate::resource::HostTexture>>,
+    over: Vec<std::sync::Arc<crate::resource::HostTexture>>,
+}
+
+// SAFETY: as texturas do host sao objetos D3D12 (livres entre threads) em Arc.
+unsafe impl Send for PresentPlanes {}
+
+fn resolve_planes(planes: u32, plane_parameters: *const Plane) -> PresentPlanes {
+    let mut out = PresentPlanes { base: None, over: Vec::new() };
+    if planes == 0 || plane_parameters.is_null() {
+        return out;
+    }
+    // SAFETY: the title passes `planes` plane descriptions.
+    let all = unsafe { std::slice::from_raw_parts(plane_parameters, planes as usize) };
+    // Under HDR10 with two planes (Series S), `frame_end` passes the sRGB HUD
+    // plane first and the HDR10 scene plane second (see `present_now`).
+    const HDR10_COLOUR_SPACE: u32 = 12;
+    let base = all
+        .iter()
+        .position(|p| p.colour_space == HDR10_COLOUR_SPACE && p.count > 0 && !p.resources.is_null())
+        .unwrap_or(0);
+    if let Some(plane) = all.get(base)
+        && plane.count > 0
+        && !plane.resources.is_null()
+        // SAFETY: the plane lists `count` resources.
+        && let resource = unsafe { *plane.resources }
+        && let Some((texture, _)) = crate::resource::host_side(resource)
+    {
+        out.base = Some(texture);
+        out.over = all
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != base)
+            // SAFETY: each plane lists `count` resources.
+            .filter_map(|(_, plane)| unsafe {
+                (plane.count > 0 && !plane.resources.is_null())
+                    .then(|| crate::resource::host_copy(*plane.resources))
+                    .flatten()
+            })
+            .collect();
+    }
+    out
+}
+
+/// `LARP_PRESENT_AHEAD=1`, so com `LARP_SUBMIT_AHEAD`.
+fn present_ahead() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::submitahead::on()
+            && std::env::var("LARP_PRESENT_AHEAD").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "sim"));
+        if on {
+            tracing::info!("present adiantado (LARP_PRESENT_AHEAD): o present vai para a thread de envio; o jogo segue para o proximo quadro");
+        }
+        on
+    })
+}
+
+static PRESENTS_PUSHED: AtomicU64 = AtomicU64::new(0);
+static PRESENTS_DONE: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+static PRESENT_RAN: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Espera o present anterior (no maximo um na fila).
+fn present_wait_previous() {
+    let want = PRESENTS_PUSHED.load(Ordering::SeqCst);
+    let mut done = PRESENTS_DONE.lock().unwrap_or_else(|e| e.into_inner());
+    while *done < want {
+        done = PRESENT_RAN.wait(done).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// O present em si, na thread do jogo ou na de envio ([`present`]).
+fn present_now(resolved: PresentPlanes) {
+    // 7.4: o present anterior e as listas deste quadro chegaram ao driver (indice do back buffer,
+    // ResizeBuffers e as marcas do Reflex/Streamline dependem disso).
+    crate::driverline::drain();
     #[cfg(feature = "diagnostics")]
     crate::copystat::present_begins();
     #[cfg(feature = "diagnostics")]
@@ -1171,49 +1344,22 @@ extern "system" fn present(
     if crate::capture::listed(frame) {
         crate::capture::dump_targets(frame);
     }
-    if planes > 0 && !plane_parameters.is_null() {
-        // SAFETY: the title passes `planes` plane descriptions.
-        let all = unsafe { std::slice::from_raw_parts(plane_parameters, planes as usize) };
-        // Under HDR10 with two planes (Series S), `frame_end` passes the sRGB HUD
-        // plane first and the HDR10 scene plane (DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 = 12)
-        // second. The HDR10 scene is the base and the HUD blends over it.
-        const HDR10_COLOUR_SPACE: u32 = 12;
-        let base = all
-            .iter()
-            .position(|p| p.colour_space == HDR10_COLOUR_SPACE && p.count > 0 && !p.resources.is_null())
-            .unwrap_or(0);
-        if let Some(plane) = all.get(base)
-            && plane.count > 0
-            && !plane.resources.is_null()
-            // SAFETY: the plane lists `count` resources.
-            && let resource = unsafe { *plane.resources }
-            && let Some((texture, _)) = crate::resource::host_side(resource)
-            && let Some(host) = crate::host::host()
-        {
-            #[cfg(feature = "diagnostics")]
-            if crate::capture::listed(frame) {
-                tracing::debug!(frame, resource = ?resource, layouts = ?texture.layouts(), "present: a captured frame's picture");
-            }
-            // The remaining planes, laid over the base plane in order.
-            let over: Vec<_> = all
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != base)
-                // SAFETY: each plane lists `count` resources.
-                .filter_map(|(_, plane)| unsafe {
-                    (plane.count > 0 && !plane.resources.is_null())
-                        .then(|| crate::resource::host_copy(*plane.resources))
-                        .flatten()
-                })
-                .collect();
-            let reflex = crate::reflex::present_begin();
-            let shown = host.present(&texture, &over, frame);
-            crate::reflex::present_end(reflex);
-            #[cfg(feature = "diagnostics")]
-            blinks(frame, resource, shown);
-            #[cfg(not(feature = "diagnostics"))]
-            let _ = shown;
+    if let Some(texture) = resolved.base
+        && let Some(host) = crate::host::host()
+    {
+        let over = resolved.over;
+        let reflex = crate::reflex::present_begin();
+        // 7.4: a marca de fim vai com o Present (na linha do driver quando ligada).
+        crate::driverline::set_reflex(reflex);
+        let shown = host.present(&texture, &over, frame);
+        let left = crate::driverline::take_reflex();
+        if left != 0 || !crate::driverline::on() {
+            crate::reflex::present_end(left);
         }
+        #[cfg(feature = "diagnostics")]
+        let _ = shown;
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = shown;
     }
     // Diagnostics: the pass recorder's frame, triggers and saves.
     #[cfg(feature = "diagnostics")]
@@ -1223,7 +1369,6 @@ extern "system" fn present(
     }
     // The profiler's frame: from present to present.
     larp_tracy::frame_mark();
-    S_OK
 }
 /// Diagnostics: logs a presented frame that is black after one that was
 /// not, with what was presented and how many draws ran since.

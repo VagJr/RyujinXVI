@@ -105,3 +105,36 @@ impl ImportResolver for HleResolver {
         }
     }
 }
+
+/// PGO (compilar-definitiva-pgo-1): o exe anotador so grava o que anotou
+/// quando alguem pede; o jogo termina com TerminateProcess, que nao passa
+/// pelo fim normal do processo. Grava agora (sem efeito em builds comuns).
+#[cfg(pgo_gen)]
+pub fn pgo_flush() {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> i32;
+    }
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = LOCK.lock();
+    // SAFETY: funcao do runtime de perfil do LLVM, presente com -Cprofile-generate.
+    let r = unsafe { __llvm_profile_write_file() };
+    tracing::info!(resultado = r, "PGO: anotacoes gravadas");
+}
+
+/// Sem `pgo_gen`: nada.
+#[cfg(not(pgo_gen))]
+#[inline(always)]
+pub fn pgo_flush() {}
+
+/// No exe anotador: grava as anotacoes a cada 60 s (um fechamento a forca
+/// nao perde a sessao inteira).
+pub fn pgo_start() {
+    #[cfg(pgo_gen)]
+    {
+        tracing::info!("PGO: exe anotador (compilar-definitiva-pgo-1); gravando a cada 60 s e ao sair");
+        let _ = std::thread::Builder::new().name("larp-pgo".into()).spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            pgo_flush();
+        });
+    }
+}

@@ -675,6 +675,100 @@ pub(crate) fn take() -> Vec<Op> {
     std::mem::take(&mut *OPS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+// ---------------------------------------------------------------------------
+// 7.1 Mips sem espera (`LARP_MIPS_NO_WAIT=1`): ao mirar (zoom) o jogo pede uma
+// rajada de niveis de mip novos, e a thread de envio parava criando as texturas
+// deles (CreateResource) na hora: tex_mips de 10 a 81 ms num quadro no log da
+// 7.0. Agora as ops vao em ordem ate a primeira cuja textura ainda esta sendo
+// feita por uma das threads de texturas; essa e as seguintes ficam para o
+// proximo envio (a ordem nunca muda), e a textura que falta e entregue as
+// threads. O handle continua mostrando a textura anterior por um ou dois
+// quadros. Uma op nunca espera mais de `NO_WAIT_MOST`: passou disso, o envio
+// espera como antes.
+
+// 7.7: 300 ms (era 150): na 7.6 as rajadas da mira ainda forcavam 1-8 esperas a cada 10 s.
+const NO_WAIT_MOST: std::time::Duration = std::time::Duration::from_millis(300);
+
+static NO_WAIT_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static NO_WAIT_DEFERRED: AtomicU64 = AtomicU64::new(0);
+static NO_WAIT_FORCED: AtomicU64 = AtomicU64::new(0);
+
+fn no_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(std::env::var("LARP_MIPS_NO_WAIT").ok().as_deref().map(str::trim), Some("1" | "on" | "sim"));
+        if on {
+            tracing::info!("mips sem espera: niveis de mip cuja textura ainda esta sendo feita vao no envio seguinte (LARP_MIPS_NO_WAIT)");
+        }
+        on
+    })
+}
+
+/// Pronta para `texture()` sem esperar: feita, sem memoria, ou ninguem a faz antes.
+fn mip_ready(h: &Arc<Hosted>) -> bool {
+    if h.made().is_some() || h.unmade() {
+        return true;
+    }
+    if !h.being_made_early() {
+        made_ahead(h);
+    }
+    !h.being_made_early()
+}
+
+fn op_ready(op: &Op) -> bool {
+    match op {
+        Op::Upload { into, .. } | Op::GpuUpload { into, .. } => mip_ready(into),
+        Op::Copy { from, into, .. } => mip_ready(from) & mip_ready(into),
+        Op::Shows { hosted, .. } => mip_ready(hosted),
+    }
+}
+
+/// [`take`], ate a primeira op cuja textura ainda esta sendo feita (com `LARP_MIPS_NO_WAIT`).
+pub(crate) fn take_ready() -> Vec<Op> {
+    let mut ops = take();
+    if ops.is_empty() || !no_wait() {
+        return ops;
+    }
+    let cut = ops.iter().position(|op| !op_ready(op));
+    let mut since = NO_WAIT_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(cut) = cut else {
+        *since = None;
+        return ops;
+    };
+    let first = *since.get_or_insert_with(std::time::Instant::now);
+    if first.elapsed() >= NO_WAIT_MOST {
+        // Esperou demais: este envio leva tudo (espera como antes).
+        *since = None;
+        NO_WAIT_FORCED.fetch_add(1, Relaxed);
+        return ops;
+    }
+    drop(since);
+    let rest = ops.split_off(cut);
+    NO_WAIT_DEFERRED.fetch_add(rest.len() as u64, Relaxed);
+    // Na frente das que chegaram depois: a ordem das ops nao muda.
+    let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    let newer = std::mem::replace(&mut *queued, rest);
+    queued.extend(newer);
+    drop(queued);
+    report_no_wait();
+    ops
+}
+
+fn report_no_wait() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if last.is_some_and(|at| now.duration_since(at) < std::time::Duration::from_secs(10)) {
+        return;
+    }
+    *last = Some(now);
+    tracing::info!(
+        adiadas = NO_WAIT_DEFERRED.swap(0, Relaxed),
+        forcadas = NO_WAIT_FORCED.swap(0, Relaxed),
+        "mips sem espera: ops de mip adiadas para o envio seguinte (textura ainda sendo feita), envios que esperaram por passar de 300 ms"
+    );
+}
+
 /// The record of `handle`, or the premise its use breaks: not of a
 /// handle's shape or never handed out ([`UNKNOWN`]), released ([`STALE`]).
 fn record(m: &mut Mips, handle: u64) -> Result<&mut Record, usize> {
@@ -1342,9 +1436,19 @@ fn made_ahead(hosted: &Arc<Hosted>) {
     if hosted.made().is_some() || hosted.unmade() || !hosted.give_early() {
         return;
     }
-    static MAKER: OnceLock<Option<Ahead<Arc<Hosted>>>> = OnceLock::new();
-    let maker = MAKER.get_or_init(|| Ahead::start("larp-mips-textures", EARLY_MOST as usize, make_early));
-    let given = maker.as_ref().map_or(Given::Stopped, |maker| maker.give(hosted.clone()));
+    // 5.2: tres threads (eram uma): ao mirar ou acelerar o jogo pede uma rajada de mips novos, e
+    // uma thread so deixava texturas para o envio do quadro criar na hora (texture_send de 20-30 ms).
+    static MAKERS: OnceLock<Vec<Ahead<Arc<Hosted>>>> = OnceLock::new();
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let makers = MAKERS.get_or_init(|| {
+        (0..3).filter_map(|_| Ahead::start("larp-mips-textures", EARLY_MOST as usize, make_early)).collect()
+    });
+    let given = if makers.is_empty() {
+        Given::Stopped
+    } else {
+        let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % makers.len();
+        makers[at].give(hosted.clone())
+    };
     if given != Given::Queued {
         add(if given == Given::Full { EARLY_FULL } else { EARLY_NO_THREAD }, 1);
         hosted.not_given_early();

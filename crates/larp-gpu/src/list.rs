@@ -2455,7 +2455,20 @@ mod state {
 }
 
 fn count_draw() {
-    DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // 6.4: somados por thread e entregues de 64 em 64 (um contador global
+    // por draw, disputado pelos 8 tradutores, era custo a toa no caminho quente).
+    thread_local! {
+        static MINE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    MINE.with(|m| {
+        let n = m.get() + 1;
+        if n >= 64 {
+            DRAWS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            m.set(0);
+        } else {
+            m.set(n);
+        }
+    });
     crate::framewaits::happened(crate::framewaits::Then::Draw);
 }
 
@@ -2956,6 +2969,24 @@ pub(crate) fn thin_frame(now: std::time::Instant) {
 /// written down, the lists of ours they were translated into (waited for).
 pub(crate) fn thin_submitted(lists: &[This]) -> Vec<This> {
     thin::submitted(lists)
+}
+
+/// 7.0 nucleo: se toda lista da submissao e gravada por nos.
+pub(crate) fn thin_all_front(lists: &[This]) -> bool {
+    thin::all_front(lists)
+}
+
+pub(crate) type ThinBegun = thin::Begun;
+pub(crate) type ThinFinished = thin::Finished;
+
+/// 7.0 nucleo, na title: fecha as listas (`Err`: termine na propria title).
+pub(crate) fn thin_core_begin(lists: &[This]) -> Result<ThinBegun, ThinBegun> {
+    thin::core_begin(lists)
+}
+
+/// 7.0 nucleo: espera as traducoes (qualquer thread).
+pub(crate) fn thin_submit_finish(begun: ThinBegun) -> ThinFinished {
+    thin::submit_finish(begun)
 }
 
 /// Before the title rewrites a global block's table (the caller lets one

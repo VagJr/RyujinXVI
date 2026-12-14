@@ -503,6 +503,12 @@ pub(crate) struct State {
     /// keyed by `(built_chunk, built_offset, table_plan_ptr)` -> `(chunk, offset, len)`.
     own_cache_list: u64,
     own_table_cache: crate::host::FastMap<(usize, u64, usize), (usize, u64, usize)>,
+    /// Cache de tabelas por layout (`LARP_TABLE_CACHE`): de cada layout de
+    /// preenchimento, a ultima lista montada nesta lista do host. Uma tabela
+    /// nova com o mesmo layout e montada a partir dela como da anterior do
+    /// mesmo slot ([`State::stand`]): cada entrada cujo descritor e o mesmo
+    /// leva a palavra pronta; as outras sao achadas como numa montagem.
+    layout_cache: crate::host::FastMap<u64, Box<LayoutSnap>>,
     /// 1-entry MRU for `list_views`: `(heap_key, chunk, view_slot)`.
     last_list_view: (usize, usize, u32),
     /// Cached `stage::region_in(&host.heap)` result for `self.heaps[0]`:
@@ -548,6 +554,12 @@ pub(crate) struct State {
 }
 
 /// Free-threaded D3D12 `IUnknown` hold buffered on `State` until list close/cut.
+/// Whether a list notes the names of the pipelines it uses (see `State::bind`).
+fn pipeline_names() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| cfg!(feature = "diagnostics") || !std::env::var("LARP_OPT_PIPELINE_NAMES").is_ok_and(|v| v.trim() == "0"))
+}
+
 pub(crate) struct KeptUnk(pub(crate) usize, pub(crate) windows::core::IUnknown);
 // SAFETY: D3D12 PSO and root-signature COM interfaces are free-threaded.
 unsafe impl Send for KeptUnk {}
@@ -2146,6 +2158,74 @@ pub(crate) static HEAP_SWEEP_FOUND: [AtomicU64; 5] = [const { AtomicU64::new(0) 
 #[cfg(feature = "diagnostics")]
 const SWEEP_PASSES: usize = 16;
 
+/// The fewest slots a pass splits between threads (`LARP_OPT_HEAP_PASS`).
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
+const HEAP_PASS_MIN: usize = 256;
+
+/// `LARP_OPT_HEAP_PASS`: threads that look at a heap pass's slots (2 to 8),
+/// or none (the pass's own loop).
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
+fn heap_pass_threads() -> Option<usize> {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let n = *N.get_or_init(|| {
+        let n = std::env::var("LARP_OPT_HEAP_PASS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(8);
+        if n > 1 {
+            tracing::info!(threads = n, "heap buffer views pass: its slots looked at by several threads (LARP_OPT_HEAP_PASS)");
+        }
+        n
+    });
+    (n > 1).then_some(n)
+}
+
+/// What each of `slots` (at `handles`) shows, looked at by `threads` threads:
+/// per slot what the pass's loop does (`State::heap_buffers`), in `slots`'
+/// order. Every translating thread mirrors slots of the same host heap at
+/// once (`HostHeap::mirror` takes a lock per slot) and asks for buffers'
+/// copies; these threads do the same.
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
+fn heap_pass_looked(
+    host: &crate::descriptor::host::HostHeap,
+    slots: &[u32],
+    handles: &[Option<u64>],
+    threads: usize,
+) -> Vec<Option<Picked>> {
+    struct Shared<'a>(&'a crate::descriptor::host::HostHeap);
+    // SAFETY: the host heap the frame's translating threads use at once.
+    unsafe impl Sync for Shared<'_> {}
+    struct Out(Vec<Option<Picked>>);
+    // SAFETY: plain values and the `Arc`s of host copies, handed to the
+    // thread that waits for them.
+    unsafe impl Send for Out {}
+    let shared = Shared(host);
+    let look = |index: u32, handle: Option<u64>| -> Option<Picked> {
+        let handle = handle?;
+        let view = shared.0.mirror(index, handle, true)?;
+        crate::descriptor::host::buffer_copy_watched(&view).map(|(found, watch)| {
+            let copy = found.map(|((shadow, address, len), _)| (shadow.shared(), address, address + len));
+            Picked { copy, watch, entry: crate::descriptor::entry_at(handle) }
+        })
+    };
+    let chunk = slots.len().div_ceil(threads.max(1)).max(1);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = slots
+            .chunks(chunk)
+            .zip(handles.chunks(chunk))
+            .map(|(slots, handles)| {
+                let look = &look;
+                scope.spawn(move || Out(slots.iter().zip(handles).map(|(&index, &handle)| look(index, handle)).collect()))
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap_or_else(|e| std::panic::resume_unwind(e)).0)
+            .collect()
+    })
+}
+
 /// What the pass over the buffer views shaders pick by index
 /// ([`State::heap_buffers`]) keeps of a title slot from pass to pass.
 struct Picked<T = crate::shadow::Shadow> {
@@ -3035,7 +3115,9 @@ impl State {
             kept_ptrs,
             noted_pipelines,
             kept_unk,
+            layout_cache,
         } = self;
+        layout_cache.reuse();
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
         }
@@ -3886,13 +3968,31 @@ impl State {
             once!("rectangle pipeline: drawn with another topology");
         }
         let p = self.quad_pipeline(p);
+        // Amostra 1 draw em 32: quanto custa cada parte da traducao de um draw.
+        let sample = DRAW_PARTS_TICK.with(|t| {
+            let n = t.get().wrapping_add(1);
+            t.set(n);
+            n & 31 == 0
+        });
+        DRAW_SAMPLING.set(sample);
+        let t0 = sample.then(std::time::Instant::now);
         if !self.bind(list, p, false) {
             return false;
         }
+        let t1 = sample.then(std::time::Instant::now);
         if !self.input_buffers(list, p.slots, indexed) {
             return false;
         }
+        let t2 = sample.then(std::time::Instant::now);
         self.targets_used(list);
+        if let (Some(t0), Some(t1), Some(t2)) = (t0, t1, t2) {
+            let t3 = std::time::Instant::now();
+            DRAW_PARTS[0].fetch_add((t1 - t0).as_nanos() as u64, Ordering::Relaxed);
+            DRAW_PARTS[1].fetch_add((t2 - t1).as_nanos() as u64, Ordering::Relaxed);
+            DRAW_PARTS[2].fetch_add((t3 - t2).as_nanos() as u64, Ordering::Relaxed);
+            DRAW_PARTS[3].fetch_add(1, Ordering::Relaxed);
+        }
+        DRAW_SAMPLING.set(false);
         #[cfg(feature = "diagnostics")]
         {
             use std::hash::{Hash, Hasher};
@@ -4064,6 +4164,7 @@ impl State {
         if list.pass_state_left() {
             self.mark_replay_needed(true);
         }
+        let z = larp_tracy::zone_fine!("bind: replay and marks");
         if !compute {
             self.flush_replay(list);
         }
@@ -4079,9 +4180,12 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         self.watch_picks(p, compute);
+        drop(z);
+        let z = larp_tracy::zone_fine!("bind: heaps, root signature, pipeline");
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
         if self.host_heaps != self.heaps {
+            let _z = larp_tracy::zone_fine!("bind: set heaps");
             let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
             let mut count = 0;
             for heap in self
@@ -4098,9 +4202,13 @@ impl State {
             unsafe { l.SetDescriptorHeaps(&heaps[..count]) };
             self.host_heaps = self.heaps;
             self.host_roots = [0; 2];
+            // `heap_buffers` can now be reached again in this list with a
+            // different view heap; invalidate its per-list fast path.
+            self.heap_tables[0] = (0, 0);
         }
         let root = p.root.as_raw() as usize;
         if self.host_roots[usize::from(compute)] != root {
+            let _z = larp_tracy::zone_fine!("bind: set root signature");
             // SAFETY: an open list and a live root signature.
             unsafe {
                 if compute {
@@ -4124,6 +4232,7 @@ impl State {
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
         if self.host_pipeline != p.pso.as_raw() as usize {
+            let _z = larp_tracy::zone_fine!("bind: set pipeline");
             let list_id = list.id();
             if self.kept_list != list_id {
                 self.kept_list = list_id;
@@ -4131,6 +4240,7 @@ impl State {
                 self.noted_pipelines.clear();
                 self.kept_unk.clear();
             }
+            let _z = larp_tracy::zone_fine!("set pipeline: the driver's call");
             // SAFETY: an open list and a live pipeline.
             let set_pipeline = || unsafe { l.SetPipelineState(&p.pso) };
             if let Some(trace) = &p.bind_trace {
@@ -4152,12 +4262,16 @@ impl State {
                 set_pipeline();
             }
             self.host_pipeline = p.pso.as_raw() as usize;
-            if self.noted_pipelines.insert(self.host_pipeline) {
+            // The pipelines' names a list used are for the reports of a
+            // failed or slow submission only: noted unless `LARP_OPT_PIPELINE_NAMES=0`
+            // or in a diagnostics build (a lock and a shared count each).
+            if pipeline_names() && self.noted_pipelines.insert(self.host_pipeline) {
                 list.used_pipeline(&p.name);
             }
             // The title may release the pipeline before it submits the list.
             self.keep_unk(list, self.host_pipeline, p.pso_unk.as_ref());
         }
+        drop(z);
         // Hoist per-draw invariant view-heap and live-serial setup once across
         // all stages (VS/MS + PS) instead of repeating it 2–3× per draw.
         let list_ctx = if p.stages.iter().any(|s| s.plan.lists) {
@@ -4215,8 +4329,14 @@ impl State {
             // its view tables through lists (`t<SLOT_TABLES>`).
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
+            let z = larp_tracy::zone_fine!("bind: table lists");
+            let tl0 = DRAW_SAMPLING.get().then(std::time::Instant::now);
             let list_view = if plan.lists {
-                self.table_lists(list, t, plan, compute, list_ctx, &mut made)
+                let v = self.table_lists(list, t, plan, compute, list_ctx, &mut made);
+                if let Some(tl0) = tl0 {
+                    DRAW_PARTS[4].fetch_add(tl0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
+                v
             } else {
                 #[cfg(feature = "diagnostics")]
                 if !plan.table_used.is_empty() {
@@ -4225,6 +4345,7 @@ impl State {
                 self.sampler_tables(list, &plan.table_used, compute);
                 None
             };
+            drop(z);
             #[cfg(feature = "diagnostics")]
             crate::nullviews::end(stage.shader.stage, &stage.shader.hash);
             STORES.set(true);
@@ -4254,6 +4375,7 @@ impl State {
             } else {
                 None
             };
+            let z = larp_tracy::zone_fine!("bind: user data");
             if let Some((param, dwords)) = stage.user_data {
                 let dwords = dwords as usize;
                 let mut stack_values = [0u32; 64];
@@ -4299,6 +4421,8 @@ impl State {
                 }
             }
             self.scratch.made = made;
+            drop(z);
+            let _z = larp_tracy::zone_fine!("bind: root views");
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; larp_shader::emit::sites::RTAS_VIEWS as usize];
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
@@ -4629,6 +4753,14 @@ impl State {
     /// title writes recorded later in the same list are not seen.
     fn heap_buffers(&mut self, list: &HostList) -> Option<u64> {
         let _zone = larp_tracy::zone_fine!("draw: heap buffer views pass");
+        // Most eligible draws in a command list use the same bound heap.
+        // Check this before resolving the title heap and host heap: that
+        // lookup is repeated millions of times in dense scenes even though
+        // the per-list pass and GPU table are unchanged.
+        let list_id = list.id();
+        if self.heap_tables[0].0 == list_id && self.heap_tables[0].1 != 0 {
+            return Some(self.heap_tables[0].1);
+        }
         let heap = self
             .heaps
             .iter()
@@ -4637,7 +4769,7 @@ impl State {
             .find(|h| !h.samplers())?;
         let host = heap.host()?;
         let gpu = host.strides_gpu()?;
-        let asked = (list.id(), gpu);
+        let asked = (list_id, gpu);
         if self.heap_tables[0] == asked {
             return Some(gpu);
         }
@@ -4771,6 +4903,25 @@ impl State {
         // it is named below.
         static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
+        // `LARP_OPT_HEAP_PASS=N` (off unless set): the slots are looked at by
+        // N threads at once, the same work per slot as the loop below; the
+        // other recorders of the frame wait for this pass. Off: the loop.
+        #[cfg(not(feature = "diagnostics"))]
+        let parallel = heap_pass_threads().filter(|_| slots.len() >= HEAP_PASS_MIN);
+        #[cfg(feature = "diagnostics")]
+        let parallel: Option<usize> = None;
+        if let Some(threads) = parallel {
+            let handles: Vec<Option<u64>> = slots.iter().map(|&index| heap.handle(index)).collect();
+            let looked = heap_pass_looked(host, &slots, &handles, threads);
+            if alive && let Some(why) = crate::descriptor::host::device_removed() {
+                GONE.store(true, Ordering::Relaxed);
+                tracing::error!(why, slots = slots.len(), "host device: removed while buffer views of the heap were made");
+                crate::host::log_removal_context();
+            }
+            for (&index, now) in slots.iter().zip(looked) {
+                picks.update(index, now);
+            }
+        } else {
         for (n, &index) in slots.iter().enumerate() {
             // For a slot of the sweep's share: whether the title wrote it
             // since the pass began, and the counts now. Taken before the
@@ -4854,6 +5005,7 @@ impl State {
                 }
             }
             picks.update(index, now);
+        }
         }
         // Per host copy, the span its picked views cover ([`Picks`]' own).
         let views = picks.views;
@@ -6400,7 +6552,8 @@ impl State {
                 && built.live == live_serial
                 && built.heap == heap_key
                 && built.writes == writes
-                && built.counts.moved == now.moved
+                && (built.counts.moved == now.moved
+                    || (region_moves() && crate::descriptor::stage::unmoved(&built.words, built.counts.moved, now.moved)))
                 && table_plan.half_dwords.is_empty()
                 && reach as usize <= built.words.len()
                 && (built.counts == now || built.lasts_mask & built.counts.dirty_mask(now) == 0)
@@ -6435,6 +6588,11 @@ impl State {
                             built.counts = now;
                         }
                         crate::tablefill::add(crate::tablefill::N::Found, 1);
+                        // 6.4: so nos draws amostrados (1 em 32): um contador global
+                        // por tabela, em 8 tradutores, era disputa de cache a toa.
+                        if DRAW_SAMPLING.get() {
+                            TABLE_WHY[TABLE_FAST].fetch_add(1, Ordering::Relaxed);
+                        }
                         if built.owed == 0 {
                             built.found.clear();
                             crate::tablefill::add(crate::tablefill::N::Skipped, 1);
@@ -6474,12 +6632,38 @@ impl State {
                     continue;
                 }
             }
+            // Por que esta tabela nao pegou o atalho (para o relatorio; so nos
+            // draws amostrados).
+            if DRAW_SAMPLING.get() {
+            let why = match self.built_mut_opt(compute, at) {
+                None => 0,
+                Some(b) if !b.made => 0,
+                Some(b) if b.part != part => 1,
+                Some(b) if b.list != list_id => 2,
+                Some(b) if b.live != live_serial => 3,
+                Some(b) if b.heap != heap_key => 4,
+                Some(b) if b.writes != writes => 5,
+                Some(b) if b.counts.moved != now.moved => 6,
+                Some(b) if !table_plan.half_dwords.is_empty() || reach as usize > b.words.len() => 7,
+                Some(b) if !(b.counts == now || b.lasts_mask & b.counts.dirty_mask(now) == 0) => 8,
+                Some(b) if b.owed != 0 => 9,
+                Some(_) => 10,
+            };
+            TABLE_WHY[why].fetch_add(1, Ordering::Relaxed);
+            }
+            let stand_t0 = DRAW_SAMPLING.get().then(std::time::Instant::now);
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
+            let z = larp_tracy::zone_fine!("tables: stand (a list built or its owed work done)");
             let stood = self.stand(
                 list, host, heap, heap_key, staged_here, (table, first, described), now, reads,
                 &mut built, snapshot, &table_plan.half_dwords,
             );
+            if let Some(t) = stand_t0 {
+                TABLE_STAND_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                TABLE_STAND_SAMPLES.fetch_add(1, Ordering::Relaxed);
+            }
+            drop(z);
             // Extract standing-list metadata directly from `built` before
             // putting it back, avoiding a redundant third `built_ref` lookup.
             let len = built.words.len();
@@ -6604,6 +6788,7 @@ impl State {
         }
         // The stage's own lists, together.
         if !words.is_empty() {
+            let _z = larp_tracy::zone_fine!("tables: the stage's own lists put");
             let (chunk, offset) = self.put(list, heap_key, host, words)?;
             for p in starts.iter_mut() {
                 if let Source::Own(start) = p.source {
@@ -6740,6 +6925,44 @@ impl State {
             && built.live == self.live.serial()
             && built.heap == heap_key
             && built.writes == writes;
+        // Cache por layout: sem a lista do preenchimento anterior deste slot
+        // para partir dela, parte da ultima lista montada com o mesmo layout
+        // nesta lista do host (mesmas condicoes que a anterior teria de ter).
+        let mut from_cache = false;
+        if !stands
+            && table_cache_on()
+            && let Described::Transient(layout) = described
+            && layout != 0
+        {
+            let live = self.live.serial();
+            let list_id = list.id();
+            let own_ok = built.prior
+                && built.layout == layout
+                && built.part == self.part
+                && built.list == list_id
+                && built.live == live
+                && built.heap == heap_key
+                && built.counts.moved == now.moved;
+            if !own_ok
+                && let Some(snap) = self.layout_cache.get(&layout)
+                && snap.part == self.part
+                && snap.list == list_id
+                && snap.live == live
+                && snap.heap == heap_key
+                && snap.counts.moved == now.moved
+            {
+                built.entries.clone_from(&snap.entries);
+                built.words.clone_from(&snap.words);
+                built.records.clone_from(&snap.records);
+                built.at.clone_from(&snap.at);
+                built.bytes.clone_from(&snap.bytes);
+                (built.count, built.layout, built.counts) = (snap.count, layout, snap.counts);
+                (built.part, built.list, built.live, built.heap) = (snap.part, snap.list, snap.live, snap.heap);
+                (built.chunk, built.offset) = (snap.chunk, snap.offset);
+                built.prior = true;
+                from_cache = true;
+            }
+        }
         let prior = !stands && std::mem::take(&mut built.prior);
         let count = if stands {
             built.count
@@ -6808,6 +7031,7 @@ impl State {
                 let e = built.entries[i];
                 let k = e & tablefill::INDEX;
                 let title = title(k);
+                let _z = larp_tracy::zone_fine!("stand: an entry built");
                 let record = bind_record(captured, table, in_heap, i, k);
                 // The entry of the list before, if its word was found from
                 // this very record; and whether its word names bytes by
@@ -6866,12 +7090,31 @@ impl State {
             }
             built.owe();
             if changed {
+                let _z = larp_tracy::zone_fine!("stand: the built list put");
                 (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words)?;
             }
             (built.part, built.list, built.live, built.heap, built.writes) =
                 (self.part, list.id(), self.live.serial(), heap_key, writes);
             (built.counts, built.count, built.layout, built.made) = (now, count, layout, true);
             tablefill::add(if matches!(described, Described::Persistent(_)) { N::BuiltPersistent } else { N::BuiltTransient }, 1);
+            if from_cache && from_before {
+                LAYOUT_HITS[0].fetch_add(1, Ordering::Relaxed);
+                LAYOUT_HITS[1].fetch_add(carried, Ordering::Relaxed);
+            }
+            if table_cache_on() && layout != 0 {
+                if self.layout_cache.len() >= 1024 {
+                    self.layout_cache.clear();
+                }
+                let snap = self.layout_cache.entry(layout).or_default();
+                snap.entries.clone_from(&built.entries);
+                snap.words.clone_from(&built.words);
+                snap.records.clone_from(&built.records);
+                snap.at.clone_from(&built.at);
+                snap.bytes.clone_from(&built.bytes);
+                (snap.part, snap.list, snap.live, snap.heap) = (built.part, built.list, built.live, built.heap);
+                (snap.counts, snap.count) = (built.counts, built.count);
+                (snap.chunk, snap.offset) = (built.chunk, built.offset);
+            }
             tablefill::add(N::Entries, built.entries.len() as u64);
             tablefill::add(N::Bytes, built.bytes.len() as u64);
             if !from_before {
@@ -6959,6 +7202,7 @@ impl State {
         }
         // The work owed by the entries this stage reads: those it names,
         // then those the bind selects beside them.
+        let _zw = larp_tracy::zone_fine!("stand: owed work of a standing list");
         let mut worked = 0;
         let mut work = |state: &mut Self, built: &mut Built, k: u32| {
             let i = usize::from(built.at[k as usize]) - 1;
@@ -8574,6 +8818,7 @@ fn readable(
     view: &View,
     staged: Option<&crate::descriptor::stage::Taken>,
 ) -> Option<Steady> {
+    let _z = larp_tracy::zone_fine!("entry: memory made readable");
     #[cfg(feature = "diagnostics")]
     use crate::descriptor::host::drawstat;
     #[cfg(feature = "diagnostics")]
@@ -9632,4 +9877,79 @@ mod lasts_tests {
         assert_eq!(pool.len(), 0);
         assert_eq!(pool.bytes(), 0);
     }
+}
+
+thread_local! {
+    static DRAW_PARTS_TICK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static DRAW_SAMPLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Das amostras (1 draw em 32): ns em bind (pipeline, tabelas, raizes),
+/// em input_buffers (vertices/indices) e em targets_used; e quantas.
+static DRAW_PARTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Media em microssegundos por draw de cada parte desde a ultima chamada:
+/// (bind, input_buffers, targets, amostras).
+pub(crate) fn take_draw_parts() -> (f64, f64, f64, u64, f64) {
+    let v = DRAW_PARTS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    let n = v[3].max(1) as f64;
+    (v[0] as f64 / n / 1e3, v[1] as f64 / n / 1e3, v[2] as f64 / n / 1e3, v[3], v[4] as f64 / n / 1e3)
+}
+
+/// `LARP_REGION_MOVES` (padrao ligado; 0 desliga): uma mudanca de slot no
+/// heap so invalida as listas de tabela cujas palavras caem na regiao dela
+/// (`crate::descriptor::stage::unmoved`), em vez de todas.
+fn region_moves() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_REGION_MOVES").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "sim")))
+}
+
+const TABLE_FAST: usize = 11;
+/// Tabelas por caminho: 0 nunca feita, 1 outra parte, 2 outra lista do host,
+/// 3 outro serial vivo, 4 outro heap, 5 tabela reescrita pelo titulo,
+/// 6 slot movido, 7 alcance/metades, 8 contagens, 9 trabalho devido,
+/// 10 bytes por endereco sem cache, 11 atalho.
+static TABLE_WHY: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+static TABLE_STAND_NS: AtomicU64 = AtomicU64::new(0);
+static TABLE_STAND_SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+/// (por caminho, us medios de uma tabela montada de novo).
+pub(crate) fn take_table_why() -> ([u64; 12], f64) {
+    // (Contadas em 1 de cada 32 draws: multiplicadas de volta.)
+    let why = TABLE_WHY.each_ref().map(|c| c.swap(0, Ordering::Relaxed) * 32);
+    let ns = TABLE_STAND_NS.swap(0, Ordering::Relaxed);
+    let n = TABLE_STAND_SAMPLES.swap(0, Ordering::Relaxed).max(1);
+    (why, ns as f64 / n as f64 / 1e3)
+}
+
+/// O que o cache de tabelas guarda de uma lista montada ([`State::layout_cache`]).
+#[derive(Default)]
+struct LayoutSnap {
+    part: u64,
+    list: u64,
+    live: u64,
+    heap: usize,
+    counts: Counts,
+    count: u32,
+    entries: Vec<u32>,
+    words: Vec<u32>,
+    records: Vec<[u64; 4]>,
+    at: Vec<u16>,
+    bytes: Vec<u32>,
+    chunk: usize,
+    offset: u64,
+}
+
+/// `LARP_TABLE_CACHE` (padrao ligado; 0 desliga): tabelas novas montadas a
+/// partir da ultima com o mesmo layout na mesma lista do host.
+fn table_cache_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // 5.2: desligado por padrao. Na 5.1 aproveitou ~400 mil tabelas a cada 10 s, mas copiar o
+    // retrato de cada tabela montada custou o que poupou (tabelas 5,5-6,0 us por draw contra 4,9).
+    *ON.get_or_init(|| std::env::var("LARP_TABLE_CACHE").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "sim")))
+}
+
+/// Tabelas montadas a partir do cache por layout, e entradas que ele poupou.
+static LAYOUT_HITS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+pub(crate) fn take_layout_hits() -> (u64, u64) {
+    (LAYOUT_HITS[0].swap(0, Ordering::Relaxed), LAYOUT_HITS[1].swap(0, Ordering::Relaxed))
 }

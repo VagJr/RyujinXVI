@@ -110,26 +110,35 @@ fn deferring() -> bool {
 /// A frame the title presented (`crate::host`'s meter): with
 /// `LARP_DEFER_LISTS=auto`, tells [`adapt`], which may switch who translates.
 pub(crate) fn frame(now: std::time::Instant) {
+    regulate();
+    split_report(now);
     if !AUTO.get().copied().unwrap_or(false) {
         return;
     }
     let mut adapt = held(&ADAPT);
     let adapt = adapt.get_or_insert_with(|| {
-        tracing::info!("deferred lists (auto): trying threads of ours and the title's own in turn");
+        tracing::info!("deferred lists (auto): one calibration per run; comparing like-load frame time and unevenness");
         adapt::Adapt::new(now)
     });
     let verdict = adapt.frame(now, crate::draw::drawn());
     DEFERRING.store(adapt.defer(), Relaxed);
     if let Some(v) = verdict {
-        tracing::info!(
-            ours = v.defer,
-            pairs = v.pairs,
-            ours_better_in = v.wins,
-            score_ours_over_titles = format_args!("{:.3}", v.ratio),
-            "deferred lists (auto): {} translate for the next {} s",
-            if v.defer { "threads of ours" } else { "the title's threads" },
-            adapt::HOLD.as_secs(),
-        );
+        if adapt.settled() {
+            tracing::info!(
+                ours = v.defer,
+                pairs = v.pairs,
+                ours_better_in = v.wins,
+                score_ours_over_titles = format_args!("{:.3}", v.ratio),
+                "deferred lists (auto): {} translate for the rest of this run",
+                if v.defer { "threads of ours" } else { "the title's threads" },
+            );
+        } else {
+            tracing::info!(
+                pairs = v.pairs,
+                required = adapt::PAIRS,
+                "deferred lists (auto): calibration inconclusive; retrying after a short delay",
+            );
+        }
     }
 }
 
@@ -192,6 +201,23 @@ pub(super) struct Front {
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
     /// list closed): kept until the next reset, as without the deferral.
     unrecorded: Vec<Vec<u8>>,
+    /// Pedacos (`LARP_THIN_SPLIT`): as partes anteriores desta gravacao,
+    /// fechadas e em ordem. Cada uma vai para uma lista nossa propria, e
+    /// tradutores diferentes traduzem as partes ao mesmo tempo.
+    pieces: Vec<Arc<Recording>>,
+    /// Os comandos de estado desde o reset: os das partes anteriores
+    /// (congelados) e os da parte atual. Uma parte nova comeca com o estado
+    /// que eles deixam ([`PREFIX`]).
+    state_done: Vec<Arc<Vec<u64>>>,
+    state_now: Vec<u64>,
+    /// Consultas abertas (nao se divide no meio de uma).
+    queries: i32,
+    /// O pipeline do reset (uma parte nova comeca dele).
+    reset_pipeline: usize,
+    /// Pedacos entregues a parte atual.
+    piece_chunks: u32,
+    /// A lista esta fechando: nao divide mais.
+    no_split: bool,
 }
 
 impl Drop for Front {
@@ -227,12 +253,24 @@ impl Front {
         {
             recording.abandoned.store(true, Release);
         }
+        for piece in self.pieces.drain(..) {
+            if !self.submitted {
+                piece.abandoned.store(true, Release);
+            }
+        }
+        self.state_done.clear();
+        self.state_now.clear();
+        self.queries = 0;
+        self.piece_chunks = 0;
         // Only this unfinished chunk is still ours. Handed-off chunks move
         // out of self.words and their uploads belong to the translator.
         for (op, args) in commands(&self.words) {
             if op == UPLOAD {
                 // SAFETY: allocate_upload records each owned box exactly once.
                 unsafe { drop(Box::from_raw(args[0] as *mut Upload)) };
+            } else if op == PREFIX {
+                // SAFETY: `Front::split` records each prefix box exactly once.
+                unsafe { drop(Box::from_raw(args[0] as *mut Prefix)) };
             }
         }
         self.words.clear();
@@ -245,12 +283,15 @@ impl Front {
 
     /// Begins a recording, with `pipeline` bound.
     pub(super) fn begin(&mut self, kind: u32, pipeline: This) {
+        crate::cores::title_recorder();
         self.leave();
         let recording = Arc::new(Recording::new(kind));
         self.recording = Some(recording);
         self.unrecorded.clear();
         self.closed = false;
         self.submitted = false;
+        self.no_split = false;
+        self.reset_pipeline = pipeline as usize;
         self.retain(pipeline);
         self.put(RESET, &[pipeline as u64]);
     }
@@ -264,6 +305,7 @@ impl Front {
         self.words.extend_from_slice(args);
         if self.words.len() >= chunk() {
             self.hand_over();
+            self.maybe_split();
         }
     }
 
@@ -287,6 +329,7 @@ impl Front {
         self.words[at] = op | len << 16;
         if self.words.len() >= chunk() {
             self.hand_over();
+            self.maybe_split();
         }
     }
 
@@ -294,6 +337,10 @@ impl Front {
         let Some(recording) = &self.recording else { return };
         if self.words.is_empty() {
             return;
+        }
+        if split_backlog() != 0 {
+            scan_state(&self.words, &mut self.state_now, &mut self.queries);
+            self.piece_chunks = self.piece_chunks.saturating_add(1);
         }
         let fresh = take_word_buf();
         let words = std::mem::replace(&mut self.words, fresh);
@@ -331,10 +378,340 @@ impl Front {
         if self.closed {
             return;
         }
+        self.no_split = true;
         self.put(CLOSE, &[]);
         self.closed = true;
         self.hand_over();
     }
+
+    /// Depois de entregar um pedaco: se a parte atual e grande e o tradutor
+    /// dela ficou para tras, ela termina aqui e o resto da lista vai para
+    /// uma parte nova, que outro tradutor pega ja ([`Self::split`]).
+    #[inline]
+    fn maybe_split(&mut self) {
+        let backlog = split_backlog();
+        if backlog == 0 || self.closed || self.no_split || self.queries != 0 || !self.words.is_empty() {
+            return;
+        }
+        if self.piece_chunks < split_min_chunks() || self.pieces.len() >= most_pieces() || !deferring() {
+            return;
+        }
+        let Some(recording) = &self.recording else { return };
+        if compute_for(recording.kind) {
+            return;
+        }
+        let behind = recording.handed.load(Relaxed).saturating_sub(recording.translated.load(Relaxed));
+        if behind < backlog {
+            return;
+        }
+        self.split();
+    }
+
+    /// Fecha a parte atual e comeca outra com o mesmo estado: o reset, o
+    /// estado que os comandos ate aqui deixaram ([`PREFIX`]), e dai em
+    /// diante as chamadas da title. As partes rodam na ordem, uma lista
+    /// nossa cada, na mesma submissao.
+    fn split(&mut self) {
+        let Some(old) = self.recording.clone() else { return };
+        // As partes seguintes nomeiam objetos que esta segurou: ficam
+        // seguros ate a gravacao ir embora (no reset da lista).
+        held(&old.inner).hold_refs = true;
+        self.words.push(CLOSE);
+        self.hand_over();
+        let kind = old.kind;
+        self.pieces.push(old);
+        self.state_done.push(Arc::new(std::mem::take(&mut self.state_now)));
+        let recording = Arc::new(Recording::new(kind));
+        self.recording = Some(recording);
+        self.last_ref = 0;
+        self.piece_chunks = 0;
+        let pipeline = self.reset_pipeline as This;
+        self.retain(pipeline);
+        self.words.push(RESET | 1 << 16);
+        self.words.push(pipeline as u64);
+        let prefix = Box::new(Prefix { parts: self.state_done.clone() });
+        self.words.push(PREFIX | 1 << 16);
+        self.words.push(Box::into_raw(prefix) as u64);
+        let n = SPLITS.fetch_add(1, Relaxed);
+        if n == 0 {
+            tracing::info!(
+                backlog = split_backlog(),
+                min_chunks = split_min_chunks(),
+                "listas divididas (LARP_THIN_SPLIT): uma lista grande cujo tradutor ficou para tras segue em partes, \
+                 traduzidas ao mesmo tempo por tradutores diferentes"
+            );
+        }
+    }
+}
+
+/// Partes de lista feitas por [`Front::split`] (desde o inicio).
+static SPLITS: AtomicU64 = AtomicU64::new(0);
+
+/// No maximo tantas partes por lista.
+const MOST_PIECES: usize = 24;
+
+/// `LARP_THIN_SPLIT`: quantos pedacos atras o tradutor de uma lista precisa
+/// estar para ela ser dividida (0: nunca divide).
+fn split_backlog() -> u64 {
+    let base = split_base();
+    if base == 0 {
+        return 0;
+    }
+    match REGULATOR_LEVEL.load(Relaxed) {
+        0 => base,
+        level => LEVELS[level.min(LEVELS.len() - 1)].0.min(base),
+    }
+}
+
+/// `LARP_THIN_SPLIT` como foi pedido (o nivel 0 do regulador).
+fn split_base() -> u64 {
+    static N: OnceLock<u64> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_THIN_SPLIT").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Regulador de traducao (6.1, `LARP_THIN_REGULATOR`, padrao ligado com a
+// divisao). Mede a cada quadro quanto o titulo esperou pela traducao das suas
+// listas; quando a cena enche (carros chegando, avenida, mira) e essa espera
+// sobe, divide as listas mais cedo e em partes menores, para mais tradutores
+// entrarem na mesma lista antes do envio; quando a cena acalma por um tempo,
+// volta aos valores pedidos (menos partes, menos trabalho de envio).
+
+/// (pedacos de atraso para dividir, pedacos minimos por parte, partes por lista) por nivel.
+const LEVELS: [(u64, u32, usize); 4] = [(6, 12, 24), (5, 10, 28), (4, 8, 32), (3, 6, 40)];
+static REGULATOR_LEVEL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static FRAME_THIN_US: AtomicU64 = AtomicU64::new(0);
+static CALM_FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Quadros em cada nivel desde o ultimo relatorio.
+static LEVEL_FRAMES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn regulator_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        split_base() != 0 && !std::env::var("LARP_THIN_REGULATOR").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "nao"))
+    })
+}
+
+/// A espera do titulo pela traducao num envio ([`submitted`]).
+fn regulator_waited(us: u64) {
+    if regulator_on() {
+        FRAME_THIN_US.fetch_add(us, Relaxed);
+    }
+}
+
+/// A cada quadro apresentado: sobe o nivel quando o titulo esperou, desce
+/// depois de ~1,5 s de quadros sem espera.
+fn regulate() {
+    if !regulator_on() {
+        return;
+    }
+    // 6.3: na 6.2 o regulador ficou no nivel 3 quase o tempo todo (a espera
+    // de 4 ms que o fazia subir e normal em jogo), cortando listas demais:
+    // mais listas, mais preparo, pico mais baixo e travadinhas. Agora: sobe
+    // so com espera alta em dois quadros seguidos, um nivel por vez, e desce
+    // depois de 20 quadros abaixo de 6 ms. O nivel 3 e mais brando.
+    static HOT: AtomicU64 = AtomicU64::new(0);
+    let waited_ms = FRAME_THIN_US.swap(0, Relaxed) as f64 / 1000.0;
+    let level = REGULATOR_LEVEL.load(Relaxed);
+    let next = if waited_ms >= 15.0 {
+        CALM_FRAMES.store(0, Relaxed);
+        if HOT.fetch_add(1, Relaxed) + 1 >= 2 {
+            HOT.store(0, Relaxed);
+            (level + 1).min(LEVELS.len() - 1)
+        } else {
+            level
+        }
+    } else if waited_ms < 6.0 {
+        HOT.store(0, Relaxed);
+        let calm = CALM_FRAMES.fetch_add(1, Relaxed) + 1;
+        if calm >= 20 && level > 0 {
+            CALM_FRAMES.store(0, Relaxed);
+            level - 1
+        } else {
+            level
+        }
+    } else {
+        HOT.store(0, Relaxed);
+        level
+    };
+    REGULATOR_LEVEL.store(next, Relaxed);
+    LEVEL_FRAMES[next].fetch_add(1, Relaxed);
+}
+
+/// `LARP_THIN_SPLIT_MIN`: pedacos minimos de uma parte antes de dividir
+/// (cada parte e uma lista a mais na submissao).
+fn split_min_chunks() -> u32 {
+    static N: OnceLock<u32> = OnceLock::new();
+    let base = *N.get_or_init(|| {
+        std::env::var("LARP_THIN_SPLIT_MIN").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(12).max(2)
+    });
+    match REGULATOR_LEVEL.load(Relaxed) {
+        0 => base,
+        level => LEVELS[level.min(LEVELS.len() - 1)].1.min(base),
+    }
+}
+
+/// Partes no maximo por lista, pelo nivel do regulador.
+fn most_pieces() -> usize {
+    LEVELS[REGULATOR_LEVEL.load(Relaxed).min(LEVELS.len() - 1)].2.max(MOST_PIECES)
+}
+
+/// O estado que uma parte nova recebe: os comandos de estado das partes
+/// antes dela, em ordem ([`replay_prefix`]).
+struct Prefix {
+    parts: Vec<Arc<Vec<u64>>>,
+}
+
+/// Copia, de um pedaco que vai ser entregue, os comandos que so ajustam
+/// estado (para uma parte seguinte comecar dele) e conta as consultas
+/// abertas. Os blocos de upload viram [`UPLOAD_SEEN`] (o bloco continua da
+/// parte que o recebeu; a parte nova so precisa saber onde ele esta).
+fn scan_state(words: &[u64], out: &mut Vec<u64>, queries: &mut i32) {
+    for (op, args) in commands(words) {
+        if is_state(op) {
+            out.push(op | (args.len() as u64) << 16);
+            out.extend_from_slice(args);
+        } else if op == UPLOAD {
+            if let Some(&boxed) = args.first() {
+                // SAFETY: made by `allocate_upload` and not handed over yet:
+                // nobody else has taken the box.
+                let upload = unsafe { &*(boxed as *const Upload) };
+                out.extend_from_slice(&[UPLOAD_SEEN | 2 << 16, upload.place, upload.size]);
+            }
+        } else if op == Plain::BEGIN_QUERY as u64 {
+            *queries += 1;
+        } else if op == Plain::END_QUERY as u64 {
+            *queries -= 1;
+        }
+    }
+}
+
+/// Comandos que so mudam o estado de desenho da lista.
+#[inline]
+fn is_state(op: u64) -> bool {
+    const PLAIN_STATE: [u64; 9] = [
+        Plain::TOPOLOGY as u64,
+        Plain::STENCIL_REF as u64,
+        Plain::DEPTH_BOUNDS as u64,
+        Plain::QUAD_MASK as u64,
+        Plain::COMPUTE_CONSTANT as u64,
+        Plain::GRAPHICS_CONSTANT as u64,
+        Plain::COMPUTE_VIEW as u64,
+        Plain::GRAPHICS_VIEW as u64,
+        Plain::SET_PIPELINE as u64,
+    ];
+    matches!(
+        op,
+        VIEWPORTS
+            | SCISSORS
+            | BLEND_FACTOR
+            | HEAPS
+            | COMPUTE_CONSTANTS
+            | GRAPHICS_CONSTANTS
+            | INDEX_BUFFER
+            | VERTEX_BUFFERS
+            | TARGETS
+            | TABLE
+            | ROOT_VIEW
+    ) || PLAIN_STATE.contains(&op)
+}
+
+/// O que um comando de estado ajusta: um comando com a mesma chave depois
+/// dele desfaz o efeito dele por inteiro.
+#[inline]
+fn state_key(op: u64, w: &[u64], at: u64) -> (u64, u64, u64) {
+    let a = w.first().copied().unwrap_or(0);
+    let b = w.get(1).copied().unwrap_or(0);
+    let c = w.get(2).copied().unwrap_or(0);
+    if op == UPLOAD_SEEN {
+        return (op, at, 0);
+    }
+    if op == Plain::COMPUTE_CONSTANT as u64 || op == Plain::GRAPHICS_CONSTANT as u64 {
+        // (slot, valor, deslocamento)
+        return (op, a, c);
+    }
+    if op == Plain::COMPUTE_VIEW as u64 || op == Plain::GRAPHICS_VIEW as u64 {
+        return (op, a, 0);
+    }
+    match op {
+        COMPUTE_CONSTANTS | GRAPHICS_CONSTANTS => (op, a, b),
+        TABLE => (op, a & !2, 0),
+        ROOT_VIEW | VERTEX_BUFFERS => (op, a, 0),
+        _ => (op, 0, 0),
+    }
+}
+
+/// Faz na lista de uma parte nova o estado que as partes antes dela
+/// deixaram: de cada chave, so o ultimo comando, na ordem em que vieram.
+/// As palavras ficam com a lista ate o reset dela (comandos guardam
+/// enderecos nelas, como nos pedacos).
+fn replay_prefix(list: This, parts: &[Arc<Vec<u64>>], abandoned: &AtomicBool) {
+    let mut last = crate::host::FastMap::<(u64, u64, u64), u64>::default();
+    // De cada vaga de tabela, a ultima ligacao que trouxe o preenchimento
+    // (handle, layout): uma ligacao de novo da mesma tabela sem ele (a title
+    // so faz isso na lista em que preencheu) leva o dela na parte nova.
+    let mut filled = crate::host::FastMap::<(u64, u64, u64), (u64, u64)>::default();
+    let mut n = 0u64;
+    for part in parts {
+        for (op, w) in commands(part) {
+            let key = state_key(op, w, n);
+            if op == TABLE && w.len() >= 3 && w[0] & 2 != 0 {
+                filled.insert(key, (w[1], w[2]));
+            }
+            last.insert(key, n);
+            n += 1;
+        }
+    }
+    let mut kept: Vec<u64> = Vec::with_capacity(last.len() * 6);
+    let mut n = 0u64;
+    for part in parts {
+        for (op, w) in commands(part) {
+            let key = state_key(op, w, n);
+            if last.get(&key) == Some(&n) {
+                kept.push(op | (w.len() as u64) << 16);
+                let from = kept.len();
+                kept.extend_from_slice(w);
+                if op == TABLE
+                    && w.len() >= 3
+                    && w[0] & 2 == 0
+                    && let Some(&(handle, layout)) = filled.get(&key)
+                    && handle == w[1]
+                {
+                    kept[from] |= 2;
+                    kept[from + 2] = layout;
+                }
+            }
+            n += 1;
+        }
+    }
+    if kept.is_empty() {
+        return;
+    }
+    // Um bloco de bytes alinhado a 8, guardado como os uploads da lista.
+    let mut block = vec![0u8; kept.len() * 8 + 8];
+    let off = block.as_ptr().align_offset(8);
+    // SAFETY: `off + kept.len() * 8` cabe no bloco; o bloco e nosso.
+    let words: *mut u64 = unsafe { block.as_mut_ptr().add(off).cast() };
+    unsafe { std::ptr::copy_nonoverlapping(kept.as_ptr(), words, kept.len()) };
+    let len = kept.len();
+    // SAFETY: a list of ours, which this thread translates.
+    let back = unsafe { &*list.cast::<List>() };
+    // (Mover o vetor deixa os bytes onde estao.)
+    back.uploads.lock().unwrap_or_else(|e| e.into_inner()).push(block);
+    // SAFETY: os bytes vivem com a lista ate o reset dela.
+    let stream = unsafe { std::slice::from_raw_parts(words.cast_const(), len) };
+    translate(list, stream, abandoned);
+    PREFIX_COMMANDS.fetch_add(last.len() as u64, Relaxed);
+}
+
+/// Comandos de estado refeitos no inicio das partes (desde o inicio).
+static PREFIX_COMMANDS: AtomicU64 = AtomicU64::new(0);
+
+/// Quantas partes de lista foram feitas e quantos comandos de estado elas refizeram.
+pub(crate) fn split_counts() -> (u64, u64) {
+    (SPLITS.load(Relaxed), PREFIX_COMMANDS.load(Relaxed))
 }
 
 /// Streams' memory to use again.
@@ -590,6 +967,9 @@ struct Inner {
     progress_waiters: usize,
     /// That list was closed by the stream.
     closed: bool,
+    /// Uma parte com partes depois dela ([`Front::split`]): segura os
+    /// objetos ate ir embora, nao ate fechar.
+    hold_refs: bool,
 }
 
 impl Inner {
@@ -771,7 +1151,7 @@ impl Recording {
                         let next_chunk = inner.next_chunk();
                         let refs = if next_chunk.is_none() {
                             inner.scheduled = false;
-                            std::mem::take(&mut inner.refs)
+                            if inner.hold_refs { Vec::new() } else { std::mem::take(&mut inner.refs) }
                         } else {
                             Vec::new()
                         };
@@ -936,6 +1316,8 @@ fn start() {
     for i in 0..n {
         let worker = move || {
             TRANSLATOR.set(true);
+            // The frame waits for these: performance cores, above normal (`crate::cores`).
+            crate::cores::prefer(crate::cores::Class::Fast, true);
             SHARD.set(i.min(MOST_THREADS - 1));
             if fast_cores {
                 crate::host::frame_thread();
@@ -1079,19 +1461,181 @@ fn promote_pending(
 /// and lets the submitting thread steal & translate any queued recording in
 /// the batch before ever sleeping on a condvar.
 pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
+    let finished = submit_finish(submit_begin(lists));
+    finished.lists.iter().map(|&l| l as This).collect()
+}
+
+// ---------------------------------------------------------------------------
+// 7.0 Nucleo de traducao (`LARP_SUBMIT_AHEAD_THIN`): a thread da title so fecha
+// as listas e segue; a espera pela traducao roda na larp-submit-ahead.
+//
+// Duas regras que a versao antiga (que travou) nao tinha:
+// 1. As gravacoes ficam vivas (`Finished::keep`) ate as listas nossas serem
+//    destacadas (`Ahead::take`): antes, a title resetava a lista logo depois do
+//    ExecuteCommandLists, a ultima referencia da gravacao caia no fim da espera
+//    e a lista nossa voltava para `BACKS` e era reaberta por outra gravacao
+//    enquanto ainda ia ser destacada.
+// 2. Uma reescrita de tabela global (`drain`) primeiro termina (ajudando) toda
+//    traducao do nucleo ainda pendente, e enquanto ela dura as submissoes voltam
+//    ao caminho sincrono: um tradutor nunca fica preso numa tabela que a title
+//    reescreve enquanto a thread de envio espera por ele.
+
+/// Uma submissao fechada na title, cuja espera ainda vai rodar.
+pub(crate) struct Begun {
+    out: Vec<usize>,
+    slots: Vec<Option<Arc<Recording>>>,
+    pending: Vec<Arc<Recording>>,
+    priority: Option<Submission>,
+    thin_t0: std::time::Instant,
+    closed_us: u64,
+    lists: usize,
+    /// Registrada no nucleo: a espera roda na thread de envio.
+    on_core: bool,
+}
+
+/// As listas nossas de uma submissao e as gravacoes que as mantem vivas.
+pub(crate) struct Finished {
+    pub(crate) lists: Vec<usize>,
+    /// So segura as gravacoes vivas ate o `drop` (depois do destaque das listas).
+    #[allow(dead_code)]
+    pub(crate) keep: Vec<Arc<Recording>>,
+}
+
+struct CoreState {
+    /// Reescritas de tabela global em andamento.
+    rewrites: u32,
+    /// Gravacoes de submissoes do nucleo ainda sem traducao terminada.
+    pending: Vec<Arc<Recording>>,
+}
+
+static CORE: Mutex<CoreState> = Mutex::new(CoreState { rewrites: 0, pending: Vec::new() });
+static CORE_SUBMITS: AtomicU64 = AtomicU64::new(0);
+static CORE_SYNC: AtomicU64 = AtomicU64::new(0);
+/// 7.6: envios que esperaram uma reescrita acabar e foram para a thread de envio.
+static CORE_SPUN: AtomicU64 = AtomicU64::new(0);
+static CORE_SETTLE_US: AtomicU64 = AtomicU64::new(0);
+static CORE_SETTLES: AtomicU64 = AtomicU64::new(0);
+/// Espera por traducao na thread de envio (fora da title).
+static CORE_WAIT_US: AtomicU64 = AtomicU64::new(0);
+
+/// Se toda lista da submissao e gravada por nos (o nucleo so pega essas).
+pub(crate) fn all_front(lists: &[This]) -> bool {
+    !lists.is_empty() && lists.iter().all(|&l| !l.is_null() && is_front(l))
+}
+
+/// Na title: fecha as listas e registra a submissao no nucleo. `Err`: uma
+/// reescrita de tabela esta em andamento; o chamador termina ali mesmo
+/// ([`submit_finish`] na propria title, como antes).
+pub(crate) fn core_begin(lists: &[This]) -> Result<Begun, Begun> {
+    let begun = submit_begin(lists);
+    // 7.6: uma reescrita de tabela dura microssegundos; na 7.4 15-18% dos envios caiam no caminho
+    // sincrono (o jogo esperando a traducao) so por coincidir com uma. Agora o envio espera ate
+    // 300 us ela acabar, sem segurar nada, e so entao desiste para o sincrono.
+    let mut core = held(&CORE);
+    if core.rewrites > 0 {
+        drop(core);
+        let since = std::time::Instant::now();
+        loop {
+            std::hint::spin_loop();
+            std::thread::yield_now();
+            core = held(&CORE);
+            if core.rewrites == 0 {
+                CORE_SPUN.fetch_add(1, Relaxed);
+                break;
+            }
+            drop(core);
+            if since.elapsed() >= std::time::Duration::from_micros(300) {
+                CORE_SYNC.fetch_add(1, Relaxed);
+                return Err(begun);
+            }
+        }
+    }
+    core.pending.retain(|r| !r.done());
+    core.pending.extend(begun.slots.iter().flatten().filter(|r| !r.done()).cloned());
+    drop(core);
+    CORE_SUBMITS.fetch_add(1, Relaxed);
+    let mut begun = begun;
+    begun.on_core = true;
+    Ok(begun)
+}
+
+/// Antes de uma reescrita de tabela global: a partir daqui as submissoes vao
+/// pelo caminho sincrono, e as do nucleo ainda pendentes sao terminadas aqui.
+fn core_settle() {
+    let snapshot = {
+        let mut core = held(&CORE);
+        core.rewrites += 1;
+        core.pending.retain(|r| !r.done());
+        core.pending.clone()
+    };
+    if snapshot.is_empty() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let mut pending = snapshot;
+    loop {
+        pending.retain(|r| !r.done());
+        if pending.is_empty() {
+            break;
+        }
+        let claimed = {
+            let mut ready = held(&READY);
+            let mut found = None;
+            for rec in &pending {
+                if let Some(pos) = ready.iter().position(|r| Arc::ptr_eq(r, rec)) {
+                    found = ready.remove(pos);
+                    break;
+                }
+            }
+            found
+        };
+        if let Some(rec) = claimed {
+            rec.run_guarded();
+            continue;
+        }
+        let target = &pending[0];
+        let inner = held(&target.inner);
+        if !target.done() {
+            target.wait_for_change(inner, true, std::time::Duration::from_millis(1));
+        }
+    }
+    CORE_SETTLE_US.fetch_add(started.elapsed().as_micros() as u64, Relaxed);
+    CORE_SETTLES.fetch_add(1, Relaxed);
+}
+
+fn core_unsettle() {
+    let mut core = held(&CORE);
+    core.rewrites = core.rewrites.saturating_sub(1);
+}
+
+/// Linha do relatorio do nucleo (desde o ultimo).
+pub(crate) fn core_report() -> Option<String> {
+    let submits = CORE_SUBMITS.swap(0, Relaxed);
+    let sync = CORE_SYNC.swap(0, Relaxed);
+    let settles = CORE_SETTLES.swap(0, Relaxed);
+    let settle_us = CORE_SETTLE_US.swap(0, Relaxed);
+    let wait_us = CORE_WAIT_US.swap(0, Relaxed);
+    let spun = CORE_SPUN.swap(0, Relaxed);
+    (submits + sync + settles > 0).then(|| {
+        format!(
+            "nucleo: {submits} submissoes na thread de envio (esperaram traducao {:.1} ms la; {spun} esperaram uma reescrita acabar), {sync} sincronas (reescrita), {settles} reescritas esperaram {:.1} ms",
+            wait_us as f64 / 1000.0,
+            settle_us as f64 / 1000.0
+        )
+    })
+}
+
+/// A metade da title de [`submitted`]: fecha as listas e pega as gravacoes.
+pub(crate) fn submit_begin(lists: &[This]) -> Begun {
     let thin_t0 = std::time::Instant::now();
     let threshold = trace_us();
     let mut priority = None;
-    let mut inline_us = 0u64;
-    let mut sleep_us = 0u64;
-    let mut inline_lists = 0usize;
-    let mut waits = 0usize;
-    let mut out = Vec::with_capacity(lists.len());
+    let mut out: Vec<usize> = Vec::with_capacity(lists.len());
     let mut slots: Vec<Option<Arc<Recording>>> = Vec::with_capacity(lists.len());
     let mut pending: Vec<Arc<Recording>> = Vec::new();
     for &l in lists {
         if !is_front(l) {
-            out.push(l);
+            out.push(l as usize);
             slots.push(None);
             continue;
         }
@@ -1101,17 +1645,45 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             priority.get_or_insert_with(Submission::begin);
             r.required.store(true, Release);
         }
+        if early_priority() {
+            for piece in front.pieces.iter().filter(|p| !p.done()) {
+                priority.get_or_insert_with(Submission::begin);
+                piece.required.store(true, Release);
+            }
+        }
         front.close();
         front.submitted = true;
+        // As partes de uma lista dividida, em ordem, antes da ultima.
+        for piece in &front.pieces {
+            if !piece.done() {
+                pending.push(piece.clone());
+            }
+            out.push(0);
+            slots.push(Some(piece.clone()));
+        }
         if let Some(recording) = front.recording.clone() {
             if !recording.done() {
                 pending.push(recording.clone());
             }
-            out.push(std::ptr::null());
+            out.push(0);
             slots.push(Some(recording));
         }
     }
     let closed_us = if threshold != 0 { thin_t0.elapsed().as_micros() as u64 } else { 0 };
+    Begun { out, slots, pending, priority, thin_t0, closed_us, lists: lists.len(), on_core: false }
+}
+
+/// O resto de [`submitted`]: espera (e ajuda) as traducoes; as listas nossas
+/// a rodar, e as gravacoes a manter vivas ate destaca-las.
+pub(crate) fn submit_finish(begun: Begun) -> Finished {
+    let Begun { out, slots, mut pending, priority, thin_t0, closed_us, lists, on_core } = begun;
+    let wait_t0 = std::time::Instant::now();
+    let threshold = trace_us();
+    let mut inline_us = 0u64;
+    let mut sleep_us = 0u64;
+    let mut inline_lists = 0usize;
+    let mut waits = 0usize;
+    let mut warned = false;
     let incomplete = pending.len();
     if !pending.is_empty() {
         let mut run_inline = |rec: Arc<Recording>| {
@@ -1160,6 +1732,18 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
                     waits += 1;
                 }
             }
+            if !warned && wait_t0.elapsed() >= std::time::Duration::from_secs(2) {
+                warned = true;
+                let core = held(&CORE);
+                tracing::warn!(
+                    pending = pending.len(),
+                    core_pending = core.pending.len(),
+                    rewrites = core.rewrites,
+                    ready = held(&READY).len(),
+                    table_waits = TABLE_WAITS.load(Relaxed),
+                    "nucleo: uma submissao espera traducao ha 2 s"
+                );
+            }
         }
     }
     drop(priority);
@@ -1173,23 +1757,32 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
         None
     };
     let mut final_out = Vec::with_capacity(out.len());
+    let mut keep = Vec::with_capacity(slots.len());
     for (i, slot) in slots.into_iter().enumerate() {
         match slot {
             None => final_out.push(out[i]),
             Some(recording) => {
                 let back = recording.back();
                 if !back.is_null() {
-                    final_out.push(back);
+                    final_out.push(back as usize);
                 }
+                keep.push(recording);
             }
         }
     }
+    // Na title (sincrono) conta da abertura; no nucleo, so a espera na thread de envio.
     let total_us = thin_t0.elapsed().as_micros() as u64;
-    crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, total_us);
+    let waited_us = if on_core { wait_t0.elapsed().as_micros() as u64 } else { total_us };
+    regulator_waited(waited_us);
+    if !on_core {
+        crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, waited_us);
+    } else {
+        CORE_WAIT_US.fetch_add(waited_us, Relaxed);
+    }
     if threshold != 0 && total_us >= threshold {
         tracing::info!(
             total_us, closed_us, inline_us, sleep_us, inline_lists, waits, incomplete,
-            lists = lists.len(),
+            lists,
             other_us = total_us.saturating_sub(closed_us + inline_us + sleep_us),
             "deferred lists: submission time on the calling thread"
         );
@@ -1204,7 +1797,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             );
         }
     }
-    final_out
+    Finished { lists: final_out, keep }
 }
 
 /// Before the title rewrites a global block's table (once a frame): while the
@@ -1259,6 +1852,8 @@ pub(crate) struct Rewriting(std::marker::PhantomData<*const ()>);
 
 impl Rewriting {
     fn begin() -> Self {
+        // 7.0: nenhuma traducao do nucleo pendente durante a reescrita.
+        core_settle();
         REWRITING.set(true);
         Rewriting(std::marker::PhantomData)
     }
@@ -1269,6 +1864,7 @@ impl Drop for Rewriting {
         REWRITING.set(false);
         LOCKED.set(0);
         HELD.with_borrow_mut(Vec::clear);
+        core_unsettle();
     }
 }
 
@@ -1306,7 +1902,26 @@ pub(crate) fn reading(i: u32) -> Option<std::sync::RwLockReadGuard<'static, ()>>
         return None;
     }
     let lane = SHARD.get().min(lanes() - 1);
-    Some(LOCKS[i as usize % TABLES][lane].0.read().unwrap_or_else(|e| e.into_inner()))
+    let lock = &LOCKS[i as usize % TABLES][lane].0;
+    if let Ok(guard) = lock.try_read() {
+        return Some(guard);
+    }
+    // Bloqueou: a title esta reescrevendo a tabela. O tempo vai para o relatorio.
+    let started = std::time::Instant::now();
+    let guard = lock.read().unwrap_or_else(|e| e.into_inner());
+    let us = started.elapsed().as_micros() as u64;
+    TABLE_WAIT_US.fetch_add(us, Relaxed);
+    TABLE_WAITS.fetch_add(1, Relaxed);
+    CHUNK_TABLE_WAIT.set(CHUNK_TABLE_WAIT.get() + us);
+    Some(guard)
+}
+
+/// Esperas de tradutores por uma tabela que a title reescrevia (desde o inicio).
+static TABLE_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static TABLE_WAITS: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// Desta thread, no pedaco que ela traduz agora.
+    static CHUNK_TABLE_WAIT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1438,6 +2053,10 @@ const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
 const TABLE: u64 = after(17);
 const ROOT_VIEW: u64 = after(18);
+/// O estado das partes anteriores, no inicio de uma parte nova ([`Front::split`]).
+const PREFIX: u64 = after(22);
+/// Um bloco de upload de uma parte anterior: onde esta (so no estado de uma parte nova).
+const UPLOAD_SEEN: u64 = after(23);
 // after(19) .. after(21): UAV clears and discards, recorded where the list has them (not in this line:
 // its list table leaves those methods unimplemented, so they are not written down).
 
@@ -1826,7 +2445,12 @@ fn commands(mut stream: &[u64]) -> impl Iterator<Item = (u64, &[u64])> {
 fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) {
     let (mut calls, mut closed) = (0, false);
     let mut skip = abandoned.load(Acquire);
+    // 2.0: so o pedaco inteiro e cronometrado (dois relogios por pedaco, nao dois por comando).
+    let chunk_start = std::time::Instant::now();
+    CHUNK_TABLE_WAIT.set(0);
+    let mut last_op = u64::MAX;
     for (op, w) in commands(stream) {
+        last_op = op;
         calls += 1;
         if calls % 64 == 0 {
             skip = abandoned.load(Acquire);
@@ -1839,6 +2463,22 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
             back.uploads.lock().unwrap_or_else(|e| e.into_inner()).push(block);
             if back.host.is_some() && !skip {
                 back.state.lock().unwrap_or_else(|e| e.into_inner()).upload_block(place, size);
+            }
+            continue;
+        }
+        if op == PREFIX {
+            // SAFETY: made by `Front::split`, named once.
+            let prefix = unsafe { Box::from_raw(w[0] as *mut Prefix) };
+            if !skip {
+                replay_prefix(list, &prefix.parts, abandoned);
+            }
+            continue;
+        }
+        if op == UPLOAD_SEEN {
+            // SAFETY: a list of ours, which this thread translates.
+            let back = unsafe { &*list.cast::<List>() };
+            if back.host.is_some() && !skip && w.len() >= 2 {
+                back.state.lock().unwrap_or_else(|e| e.into_inner()).upload_block(w[0], w[1]);
             }
             continue;
         }
@@ -1945,7 +2585,66 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
             _ => {}
         }
     }
+    let total = chunk_start.elapsed().as_micros() as u64;
+    let (slow_op, slow_us) = (last_op, total);
+    if total >= 40_000 {
+        SLOW_CHUNKS.fetch_add(1, Relaxed);
+        let n = SLOW_SAID.fetch_add(1, Relaxed);
+        if n < 40 || n.is_multiple_of(50) {
+            tracing::warn!(
+                chunk_ms = format_args!("{:.1}", total as f64 / 1e3),
+                ultimo_op = op_name(slow_op),
+                pedaco_ms_total = format_args!("{:.1}", slow_us as f64 / 1e3),
+                table_wait_ms = format_args!("{:.1}", CHUNK_TABLE_WAIT.get() as f64 / 1e3),
+                making = crate::pipeline::making(),
+                calls,
+                "pedaco lento na traducao: o comando mais lento e a espera por tabela dentro dele"
+            );
+        }
+    }
     (calls, closed)
+}
+
+static SLOW_CHUNKS: AtomicU64 = AtomicU64::new(0);
+static SLOW_SAID: AtomicU64 = AtomicU64::new(0);
+
+fn op_name(op: u64) -> &'static str {
+    const NAMES: [(u64, &str); 14] = [
+        (Plain::DRAW as u64, "draw"),
+        (Plain::DRAW_INDEXED as u64, "draw_indexed"),
+        (Plain::DISPATCH as u64, "dispatch"),
+        (Plain::DISPATCH_X as u64, "dispatch_x"),
+        (Plain::EXECUTE_INDIRECT as u64, "execute_indirect"),
+        (Plain::SET_PIPELINE as u64, "set_pipeline"),
+        (Plain::COPY_BUFFER as u64, "copy_buffer"),
+        (Plain::COPY_RESOURCE as u64, "copy_resource"),
+        (Plain::DISPATCH_MESH as u64, "dispatch_mesh"),
+        (Plain::DISPATCH_MESH_X as u64, "dispatch_mesh_x"),
+        (Plain::WAIT_VALUE as u64, "wait_value"),
+        (Plain::WRITE32 as u64, "write32"),
+        (Plain::WRITE64 as u64, "write64"),
+        (Plain::RESOLVE as u64, "resolve"),
+    ];
+    for (code, name) in NAMES {
+        if code == op {
+            return name;
+        }
+    }
+    match op {
+        RESET => "reset",
+        CLOSE => "close",
+        UPLOAD => "upload",
+        BARRIER => "barrier",
+        BARRIER_GROUPS => "barrier_groups",
+        TARGETS => "targets",
+        CLEAR_RTV => "clear_rtv",
+        CLEAR_DSV => "clear_dsv",
+        COPY_TEXTURE => "copy_texture",
+        TABLE => "table",
+        PREFIX => "prefix",
+        u64::MAX => "inicio",
+        _ => "outro",
+    }
 }
 
 /// The table of a list whose calls are written down: that of the others
@@ -2609,5 +3308,81 @@ mod upload_tests {
         // Leaving/dropping the recording must release the pinned ref and free `Dummy`.
         list.thin.leave();
         assert!(dropped.load(Ordering::SeqCst), "pinned COM object must be released when recording ends");
+    }
+}
+
+/// A cada 10 s, com `LARP_THIN_SPLIT`: quantas partes de lista foram feitas.
+fn split_report(now: std::time::Instant) {
+    if split_backlog() == 0 {
+        return;
+    }
+    static LAST: Mutex<Option<(std::time::Instant, u64, u64)>> = Mutex::new(None);
+    let mut last = held(&LAST);
+    let (splits, prefix) = split_counts();
+    match *last {
+        None => *last = Some((now, splits, prefix)),
+        Some((at, s0, p0)) if now.saturating_duration_since(at) >= std::time::Duration::from_secs(10) => {
+            if let Some(line) = core_report() {
+                tracing::info!("{line}");
+            }
+            let lf = LEVEL_FRAMES.each_ref().map(|c| c.swap(0, Relaxed));
+            if regulator_on() {
+                tracing::info!(
+                    nivel_0 = lf[0],
+                    nivel_1 = lf[1],
+                    nivel_2 = lf[2],
+                    nivel_3 = lf[3],
+                    "regulador de traducao: quadros em cada nivel nos ultimos 10 s (0 = calmo, 3 = divisao maxima)"
+                );
+            }
+            tracing::info!(
+                partes = splits - s0,
+                comandos_de_estado_refeitos = prefix - p0,
+                esperas_por_tabela = TABLE_WAITS.swap(0, Relaxed),
+                espera_tabela_ms = TABLE_WAIT_US.swap(0, Relaxed) / 1000,
+                pedacos_lentos = SLOW_CHUNKS.swap(0, Relaxed),
+                "listas divididas nos ultimos 10 s (LARP_THIN_SPLIT)"
+            );
+            let (refeitas, poupadas) = crate::descriptor::stage::take_region_asked();
+            tracing::info!(
+                tabelas_refeitas = refeitas,
+                tabelas_poupadas = poupadas,
+                "tabelas: depois de uma mudanca no heap, quantas listas tiveram de ser refeitas e quantas a regiao poupou (10 s)"
+            );
+            let (cache_tables, cache_entries) = crate::draw::take_layout_hits();
+            tracing::info!(
+                tabelas_do_cache = cache_tables,
+                entradas_aproveitadas = cache_entries,
+                "cache de tabelas por layout (LARP_TABLE_CACHE) nos ultimos 10 s"
+            );
+            let (why, stand_us) = crate::draw::take_table_why();
+            tracing::info!(
+                atalho = why[11],
+                nunca_feita = why[0],
+                outra_parte = why[1],
+                outra_lista = why[2],
+                outro_serial = why[3],
+                outro_heap = why[4],
+                reescrita_pelo_jogo = why[5],
+                slot_movido = why[6],
+                alcance = why[7],
+                contagens = why[8],
+                trabalho_devido = why[9],
+                bytes_sem_cache = why[10],
+                montar_us = format_args!("{stand_us:.1}"),
+                "tabelas por caminho nos ultimos 10 s (atalho = reaproveitada)"
+            );
+            let (bind, inputs, targets, n, tables) = crate::draw::take_draw_parts();
+            tracing::info!(
+                amostras = n,
+                bind_us = format_args!("{bind:.2}"),
+                dentro_do_bind_tabelas_us = format_args!("{tables:.2}"),
+                vertices_indices_us = format_args!("{inputs:.2}"),
+                alvos_us = format_args!("{targets:.2}"),
+                "custo medio da traducao de um draw por parte (1 em 32 amostrados)"
+            );
+            *last = Some((now, splits, prefix));
+        }
+        _ => {}
     }
 }

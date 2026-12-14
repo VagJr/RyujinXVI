@@ -84,6 +84,9 @@ pub(crate) struct Shadow {
     /// Per page of title memory from `start`'s on: the write-watch asking
     /// after which it was last copied (0: never).
     copied: Mutex<Vec<u64>>,
+    /// 7.6: a consulta de escrita (write-watch) da ultima subida deste objeto feita no envio
+    /// (0: nunca). Ver [`object_written_at_submission`].
+    submit_asking: AtomicU64,
     /// Per 2 MiB chunk (`cold_skip::CHUNK_PAGES`) from `start`: last journal
     /// mark seen when a walk left every page fresh.
     verified: Mutex<Vec<u64>>,
@@ -2330,6 +2333,7 @@ impl Shadow {
             start,
             len,
             copied: Mutex::new(vec![0; pages as usize]),
+            submit_asking: AtomicU64::new(0),
             verified: Mutex::new(vec![0; chunks]),
             clean_spans: Mutex::default(),
             watched: AtomicU8::new(0),
@@ -4320,6 +4324,104 @@ pub(crate) fn object_written(object: &Arc<crate::bufobj::Object>) -> crate::bufo
             crate::bufobj::Closed::Sent
         }
         None => crate::bufobj::Closed::BeforeUse,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7.6 OBJETOS SO SE MUDARAM (`LARP_OBJECT_SKIP_CLEAN=1`).
+//
+// No log da 7.4/7.5 a etapa used_objects (os objetos que as listas usam com a trava de escrita
+// ainda aberta) custava 8-10 ms por quadro com 1 mil ou com 6 mil draws: cada envio (5 por
+// quadro) copiava de novo, inteiros, os buffers que o jogo deixa abertos o quadro todo, mesmo
+// sem ter escrito nada neles desde a copia anterior. Agora o envio pergunta ao write-watch do
+// Windows (o mesmo diario de paginas escritas que as copias da memoria do jogo ja usam,
+// `crate::watch`) quais paginas do objeto foram escritas desde a ultima subida dele no envio: se
+// nenhuma, a copia na placa ainda e a atual e nada sobe. A primeira vez de cada copia na placa,
+// e a memoria que o Windows nao vigia, sobem sempre, como antes.
+
+static SKIP_CLEAN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn skip_clean_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(std::env::var("LARP_OBJECT_SKIP_CLEAN").ok().as_deref().map(str::trim), Some("1" | "on" | "sim"));
+        if on {
+            tracing::info!("objetos so se mudaram: um objeto aberto so sobe no envio se o jogo escreveu nele desde a ultima subida (LARP_OBJECT_SKIP_CLEAN)");
+        }
+        on
+    })
+}
+
+/// Nenhuma pagina do objeto escrita desde a ultima subida dele no envio (e ja houve uma).
+fn submit_clean(shadow: &Shadow) -> bool {
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let last = shadow.submit_asking.load(Ordering::Acquire);
+    let start = shadow.start as usize;
+    let end = (shadow.start + shadow.len) as usize;
+    let asked = SCRATCH.with_borrow_mut(|out| {
+        let asking = crate::watch::writes_into(start, end, out)?;
+        Some((asking, out.iter().any(|&(_, at)| at > last)))
+    });
+    match asked {
+        // Memoria que o Windows nao vigia: sobe sempre.
+        None => false,
+        Some((_, false)) if last != 0 => true,
+        Some((asking, _)) => {
+            shadow.submit_asking.store(asking, Ordering::Release);
+            false
+        }
+    }
+}
+
+/// [`object_written`] para o envio (`Host::submit`, objetos usados sob trava aberta): com
+/// `LARP_OBJECT_SKIP_CLEAN`, o objeto que o jogo nao escreveu desde a ultima subida nao sobe.
+pub(crate) fn object_written_at_submission(object: &Arc<crate::bufobj::Object>) -> crate::bufobj::Closed {
+    if !skip_clean_on() {
+        return object_written(object);
+    }
+    let start = object.start as u64;
+    let shadow = {
+        let map = buffers();
+        map.range((start, 0)..=(start, usize::MAX))
+            .find(|(_, e)| e.object.as_ref().is_some_and(|o| Arc::ptr_eq(o, object)))
+            .and_then(|(_, e)| e.shadow.clone())
+            .filter(|s| s.uploaded.is_some())
+    };
+    let Some(shadow) = shadow else {
+        return crate::bufobj::Closed::BeforeUse;
+    };
+    let clean = submit_clean(&shadow);
+    let i = if clean { 0 } else { 2 };
+    SKIP_CLEAN[i].fetch_add(1, Ordering::Relaxed);
+    SKIP_CLEAN[i + 1].fetch_add(shadow.len, Ordering::Relaxed);
+    skip_clean_report();
+    if clean {
+        return crate::bufobj::Closed::BeforeUse;
+    }
+    owned_upload(&shadow, Upload::Written);
+    crate::bufobj::Closed::Sent
+}
+
+fn skip_clean_report() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let Ok(mut last) = LAST.try_lock() else { return };
+    let now = std::time::Instant::now();
+    match *last {
+        None => *last = Some(now),
+        Some(at) if now.duration_since(at) >= std::time::Duration::from_secs(10) => {
+            *last = Some(now);
+            let v = SKIP_CLEAN.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+            tracing::info!(
+                pulados = v[0],
+                pulados_mb = (v[1] as f64 / 1e6) as u64,
+                subiram = v[2],
+                subiram_mb = (v[3] as f64 / 1e6) as u64,
+                "objetos so se mudaram: objetos abertos no envio nos ultimos 10 s"
+            );
+        }
+        Some(_) => {}
     }
 }
 

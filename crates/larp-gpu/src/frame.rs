@@ -96,6 +96,126 @@ pub fn apply_live_fps(fps: Option<u32>) {
     set_clock_interval(interval);
 }
 
+// ---------------------------------------------------------------------------
+// 7.3 RITMO ESTAVEL (`LARP_STEADY_PACE`: `auto`, um fps fixo como `30`, ou `0`).
+//
+// O fps subia e descia o tempo todo: um quadro leve (10 mil draws a menos ao virar a camera)
+// comecava logo o seguinte, o pesado vinha depois, e a diferenca entre um quadro e o seguinte
+// chegava a 28-54 ms no percentil 95 (log da 7.0). Com a geracao de quadros do DLSS ligada,
+// essa variacao vira tremida. O ritmador mede quanto cada quadro do jogo levou (do comeco de
+// um ao pedido do seguinte, antes de qualquer espera) e so deixa o quadro seguinte comecar
+// depois do percentil 80 dos ultimos 60 quadros (+3%): os quadros leves esperam um pouco e
+// todos saem no mesmo passo. O alvo sobe rapido quando a cena pesa (sem atrasar mais que ela)
+// e desce devagar (meio segundo), para nao voltar ao sobe e desce. Nunca abaixo do intervalo
+// que o jogo pediu e nunca acima de 1/15 s.
+
+struct Pacer {
+    last: Option<Instant>,
+    work_us: std::collections::VecDeque<u32>,
+    target_us: f64,
+    slept_us: u64,
+    frames: u64,
+    over: u64,
+    report: Option<Instant>,
+}
+
+static PACER: Mutex<Pacer> = Mutex::new(Pacer {
+    last: None,
+    work_us: std::collections::VecDeque::new(),
+    target_us: 0.0,
+    slept_us: 0,
+    frames: 0,
+    over: 0,
+    report: None,
+});
+
+/// `None`: desligado; `Some(0)`: automatico; `Some(us)`: intervalo fixo.
+fn pace_mode() -> Option<u64> {
+    static MODE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let raw = std::env::var("LARP_STEADY_PACE").unwrap_or_default();
+        let mode = match raw.trim() {
+            "" | "0" | "off" | "nao" => None,
+            "auto" | "sim" | "1" => Some(0),
+            n => n.parse::<u64>().ok().filter(|f| (10..=120).contains(f)).map(|f| 1_000_000 / f),
+        };
+        if let Some(m) = mode {
+            tracing::info!(
+                fixo_us = m,
+                "ritmo estavel: cada quadro comeca no passo que a cena aguenta (LARP_STEADY_PACE; 0 = automatico)"
+            );
+        }
+        mode
+    })
+}
+
+fn pace(entered: Instant) {
+    let Some(mode) = pace_mode() else {
+        return;
+    };
+    let asked_us = clock_interval().as_micros() as f64;
+    let sleep = {
+        let mut p = PACER.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(last) = p.last else {
+            p.last = Some(Instant::now());
+            return;
+        };
+        let work = entered.saturating_duration_since(last).as_micros().min(1_000_000) as u32;
+        p.work_us.push_back(work);
+        if p.work_us.len() > 60 {
+            p.work_us.pop_front();
+        }
+        let want = if mode != 0 {
+            mode as f64
+        } else {
+            let mut sorted: Vec<u32> = p.work_us.iter().copied().collect();
+            sorted.sort_unstable();
+            let p80 = sorted.get(sorted.len() * 4 / 5).copied().unwrap_or(work) as f64;
+            p80 * 1.03
+        };
+        let want = want.clamp(asked_us, 66_667.0);
+        // Sobe rapido (meio caminho por quadro), desce devagar (~30 quadros).
+        p.target_us = if p.target_us <= 0.0 {
+            want
+        } else if want > p.target_us {
+            p.target_us + (want - p.target_us) * 0.5
+        } else {
+            p.target_us + (want - p.target_us) * 0.033
+        };
+        p.frames += 1;
+        if f64::from(work) > p.target_us * 1.1 {
+            p.over += 1;
+        }
+        let due = last + Duration::from_micros(p.target_us as u64);
+        let now = Instant::now();
+        let sleep = due.saturating_duration_since(now);
+        p.slept_us += sleep.as_micros() as u64;
+        let report_due = p.report.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(10));
+        if report_due {
+            if p.report.is_some() && p.frames > 0 {
+                let alvo = format!("{:.1}", 1e6 / p.target_us.max(1.0));
+                let espera = format!("{:.2}", p.slept_us as f64 / 1000.0 / p.frames as f64);
+                tracing::info!(
+                    alvo_fps = alvo.as_str(),
+                    quadros = p.frames,
+                    acima_do_alvo = p.over,
+                    espera_media_ms = espera.as_str(),
+                    "ritmo estavel: passo dos ultimos 10 s"
+                );
+            }
+            p.frames = 0;
+            p.over = 0;
+            p.slept_us = 0;
+            p.report = Some(now);
+        }
+        sleep
+    };
+    if !sleep.is_zero() {
+        sleep_then_spin(sleep);
+    }
+    PACER.lock().unwrap_or_else(|e| e.into_inner()).last = Some(Instant::now());
+}
+
 fn set_clock_interval(interval: Duration) {
     // A new interval starts from now, after the last tick handed out.
     let first = LAST
@@ -209,6 +329,8 @@ pub(crate) extern "system" fn wait(
     larp_tracy::title_thread_name("title: waits for frame events");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
     let origin = kind == ORIGIN;
+    // 7.3 ritmo estavel: o trabalho do quadro anterior, medido antes de qualquer espera.
+    let entered = Instant::now();
     let (mut tick, mut wait) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // A poll: its time is up before the clock's next tick can come.
@@ -244,6 +366,11 @@ pub(crate) extern "system" fn wait(
         use crate::copystat::{C, add};
         add(C::PaceWaits, 1);
         add(C::PaceUs, wait.min(limit).as_micros() as u64);
+    }
+    // 7.3 ritmo estavel (`LARP_STEADY_PACE`): o quadro seguinte so comeca no ritmo que a cena
+    // aguenta (percentil 80 dos ultimos quadros), em vez de disparar quando um quadro leve sobra.
+    if origin && hr == S_OK {
+        pace(entered);
     }
     // A frame begun on a time-out takes no tick: its flip still does.
     if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {

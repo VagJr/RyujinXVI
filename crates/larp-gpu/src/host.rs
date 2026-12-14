@@ -1770,6 +1770,7 @@ pub(crate) fn frame_thread() {
     if let Some(start) = ON_FRAME_THREAD.get() {
         start();
     }
+    crate::cores::frame_thread();
 }
 
 /// Ends the run on a host GPU failure: what failed, the removal reason and
@@ -2489,6 +2490,8 @@ pub(crate) struct HostList {
     /// A logically closed title recording whose worker left the native list
     /// open. Only the submitter can append commands after that handoff.
     pending_close: std::sync::atomic::AtomicBool,
+    /// 7.2: uma thread esta fazendo o Close() estacionado (as outras esperam ele terminar).
+    close_claim: std::sync::atomic::AtomicBool,
     /// Bitmask of optional mutex-protected fields touched since the last clear
     /// (`DIRTY_*`), so `clear()` and submission scans skip untouched mutexes.
     dirty: std::sync::atomic::AtomicU16,
@@ -3864,9 +3867,7 @@ impl HeapScatter {
     fn signal(&self, host: &Host) {
         let value = self.sent.load(Ordering::Relaxed) + 1;
         // SAFETY: our graphics queue and the scatter fence.
-        if let Err(e) = unsafe { host.queues[crate::queues::GRAPHICS].Signal(&self.fence, value) } {
-            fail(format_args!("heap scatter could not be followed by a signal ({e})"));
-        }
+        q_signal(&host.queues[crate::queues::GRAPHICS], &self.fence, value, "heap scatter could not be followed by a signal");
         self.sent.store(value, Ordering::Relaxed);
     }
 
@@ -3878,10 +3879,8 @@ impl HeapScatter {
             return;
         }
         // SAFETY: the signal is already on graphics before this wait.
-        if unsafe { self.fence.GetCompletedValue() } < value
-            && let Err(e) = unsafe { host.copy_queue.Wait(&self.fence, value) }
-        {
-            fail(format_args!("the copy queue could not wait for heap scatter ({e})"));
+        if unsafe { self.fence.GetCompletedValue() } < value {
+            q_wait(&host.copy_queue, &self.fence, value, "the copy queue could not wait for heap scatter");
         }
         self.waited.store(value, Ordering::Relaxed);
     }
@@ -7615,6 +7614,7 @@ impl Host {
                 synced_twin: Mutex::new(None),
                 barrier_batches: Mutex::default(),
                 pending_close: std::sync::atomic::AtomicBool::new(false),
+                close_claim: std::sync::atomic::AtomicBool::new(false),
                 dirty: std::sync::atomic::AtomicU16::new(0),
                 _alive: Counted::new(),
                 queries: crate::query::OnList::default(),
@@ -7856,6 +7856,7 @@ impl Host {
                     len: send.len,
                 })
                 .collect();
+            crate::submitzones::to(crate::submitzones::Place::SmallCopies);
             self.copies_behind_tiles();
             self.copy_send(number, &copies);
             // Until this submission has finished (it is counted started),
@@ -8190,9 +8191,7 @@ impl Host {
         if COPIES_UNSIGNALLED.swap(false, Ordering::Relaxed) {
             let value = self.copy_sent.load(Ordering::Acquire) + 1;
             // SAFETY: our queue and its fence.
-            if let Err(e) = unsafe { self.copy_queue.Signal(&self.copy_fence, value) } {
-                fail(format_args!("the copy queue's fence could not be signalled ({e})"));
-            }
+            q_signal(&self.copy_queue, &self.copy_fence, value, "the copy queue's fence could not be signalled");
             self.copy_sent.store(value, Ordering::Release);
             COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
         }
@@ -8222,9 +8221,7 @@ impl Host {
         }
         // SAFETY: our queue and the copy queue's fence, at a value whose
         // signal is on the copy queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
-            fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
-        }
+        q_wait(&self.queues[queue], &self.copy_fence, value, "a host queue could not be told to wait for the copy queue");
         COPY_WAITS[1].fetch_add(1, Ordering::Relaxed);
         crate::cardzones::behind(queue, crate::cardzones::WAIT_COPY);
     }
@@ -8276,10 +8273,13 @@ impl Host {
         let _zone = larp_tracy::zone!("texture_send");
         // The mip handles' first: a handle's slots are made again after its
         // texture's copies, under the same holds.
+        crate::submitzones::to(crate::submitzones::Place::TexMips);
         self.mips_send(number, coalesce.as_deref_mut());
+        crate::submitzones::to(crate::submitzones::Place::TexDrain);
         if let Some(drained) = crate::texevents::take() {
             self.texture_drain(number, drained, coalesce);
         }
+        crate::submitzones::to(crate::submitzones::Place::TexSlots);
         let due = crate::texevents::due();
         if !due.is_empty() {
             let began = std::time::Instant::now();
@@ -8426,7 +8426,8 @@ impl Host {
         use crate::texevents::Hosted;
         // The kept textures' look at the card's memory, once a submission.
         crate::mips::submission();
-        let ops = crate::mips::take();
+        // 7.1: ate a primeira op cuja textura ainda esta sendo feita (LARP_MIPS_NO_WAIT).
+        let ops = crate::mips::take_ready();
         if ops.is_empty() {
             return;
         }
@@ -8828,7 +8829,13 @@ impl Host {
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         state.sent[queue] += 1;
         // SAFETY: our queue and the clock's fence.
-        let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], state.sent[queue]) };
+        {
+            let (q, f, v) = (self.queues[queue].clone(), clock.fences[queue].clone(), state.sent[queue]);
+            // SAFETY: our queue and the clock's fence.
+            crate::driverline::run(move || {
+                let _ = unsafe { q.Signal(&f, v) };
+            });
+        }
         if state.idle[queue].take().is_some() {
             if let Some((since, worked_then)) = state.none.take() {
                 CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -9532,7 +9539,7 @@ impl Host {
                 list.Close()?;
                 let graphics = &self.queues[crate::queues::GRAPHICS];
                 crate::residency::execute(graphics, &[Some(list.cast::<ID3D12CommandList>()?)]);
-                graphics.Signal(fence, sent)?;
+                q_signal(graphics, &fence, sent, "a mip level read back: the signal");
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
                 let _waiting = larp_tracy::zone!("wait: the card (a level read back)");
@@ -9681,7 +9688,7 @@ impl Host {
                     crate::queues::WHY_SEND,
                 );
                 crate::residency::execute(graphics, &lists);
-                graphics.Signal(&fence, sent)?;
+                q_signal(graphics, &fence, sent, "the relay's fetch: the signal");
                 {
                     let mut mark = RELAY_FETCH.lock().unwrap_or_else(|e| e.into_inner());
                     let told = mark.as_ref().map_or(0, |m| m.told);
@@ -10186,9 +10193,7 @@ impl Host {
         }
         // SAFETY: our queue and the other queue's fence, at a value whose
         // signal is on that queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.fences[crate::queues::other(queue)], value) } {
-            fail(format_args!("a host queue could not be told to wait for the other ({e})"));
-        }
+        q_wait(&self.queues[queue], &self.fences[crate::queues::other(queue)], value, "a host queue could not be told to wait for the other");
         waited[queue] = value;
         crate::queues::waited(queue, why);
         crate::cardzones::behind(queue, crate::cardzones::WAIT_OTHER);
@@ -10221,7 +10226,7 @@ impl Host {
         submitted[queue] += 1;
         let value = submitted[queue];
         // SAFETY: our queue and its fence.
-        unsafe { self.queues[queue].Signal(&self.fences[queue], value) }?;
+        q_signal(&self.queues[queue], &self.fences[queue], value, "a host queue's fence could not be signalled");
         self.signalled[queue].store(value, Ordering::Release);
         Ok(value)
     }
@@ -10405,6 +10410,8 @@ impl Host {
         } else {
             self.sends_made.store(true, Ordering::Relaxed);
         }
+        // 7.4: o mapeamento de tiles e feito direto na fila: tudo o que veio antes chega ao driver antes.
+        crate::driverline::drain();
         crate::submitzones::host(|| send(&self.queues[crate::queues::GRAPHICS]));
     }
 
@@ -10416,9 +10423,7 @@ impl Host {
     pub(crate) fn geometry_tiles_sent(&self) {
         let value = self.tiles_sent.load(Ordering::Relaxed) + 1;
         // SAFETY: our queue and a fence of ours.
-        if let Err(e) = unsafe { self.queues[crate::queues::GRAPHICS].Signal(&self.tiles_fence, value) } {
-            fail(format_args!("the tile mappings' fence could not be signalled on the graphics queue ({e})"));
-        }
+        q_signal(&self.queues[crate::queues::GRAPHICS], &self.tiles_fence, value, "the tile mappings' fence could not be signalled on the graphics queue");
         self.tiles_sent.store(value, Ordering::Relaxed);
     }
 
@@ -10443,9 +10448,7 @@ impl Host {
         }
         // SAFETY: our queue and a fence of ours, at a value whose signal is
         // on the graphics queue.
-        if let Err(e) = unsafe { self.copy_queue.Wait(&self.tiles_fence, value) } {
-            fail(format_args!("the copy queue could not be told to wait for the tile mappings ({e})"));
-        }
+        q_wait(&self.copy_queue, &self.tiles_fence, value, "the copy queue could not be told to wait for the tile mappings");
         crate::pieces::copies_waited();
     }
 
@@ -10570,9 +10573,7 @@ impl Host {
         }
         // SAFETY: our queue and the relay's fence, at a value whose signal
         // is on the graphics queue.
-        if let Err(e) = unsafe { self.queues[crate::queues::COMPUTE].Wait(&fence, value) } {
-            fail(format_args!("the compute queue could not be told to wait for the relay's fetch ({e})"));
-        }
+        q_wait(&self.queues[crate::queues::COMPUTE], &fence, value, "the compute queue could not be told to wait for the relay's fetch");
         crate::queues::waited(crate::queues::COMPUTE, crate::queues::WHY_FETCH);
         crate::cardzones::behind(crate::queues::COMPUTE, crate::cardzones::WAIT_FETCH);
     }
@@ -10684,7 +10685,7 @@ impl Host {
         // SAFETY: a closed list, our queue and the caller's fence.
         unsafe {
             crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
-            self.queues[crate::queues::GRAPHICS].Signal(fence, value)?;
+            q_signal(&self.queues[crate::queues::GRAPHICS], &fence, value, "a list of ours: the signal");
         }
         self.card_sent(crate::queues::GRAPHICS);
         Ok(())
@@ -10871,6 +10872,7 @@ impl Host {
         crate::descriptor::make_waiting();
         // The title's freed view slots whose lists have finished go back to its pool.
         crate::slotfree::send();
+        crate::submitzones::to(crate::submitzones::Place::BeginOrder);
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
         // The graphics queue's work of this submission (its sends, and its
         // lists if they run there) goes behind a compute flight the title's
@@ -10906,8 +10908,10 @@ impl Host {
         // Uploads into title texture objects at the title's events
         // (`crate::texevents`, the video planes): on the queue ahead of
         // every list of this submission.
+        crate::submitzones::to(crate::submitzones::Place::ObjectSend);
         self.object_send(this_submission, prelude_sends.as_mut());
         // The ranges shaders write are counted for it (with the relay).
+        crate::submitzones::to(crate::submitzones::Place::ShadowPrep);
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
         note_hitch_us(HITCH_PRE_PREP, (started - locked).as_micros() as u64);
@@ -11102,10 +11106,12 @@ impl Host {
             #[cfg(not(feature = "diagnostics"))]
             let separate = false;
             let standalone = if send_title_list || write_mark || separate {
+                crate::submitzones::to(crate::submitzones::Place::PreludeFlush);
                 let tail = title_tail.take();
                 let standalone = self.flush_prelude(queue, this_submission, &mut prelude, tail, &mut lists);
                 if let Some(title) = tail {
-                    title.finish_pending_close();
+                    crate::submitzones::to(crate::submitzones::Place::TitleClose);
+                    title.finish_pending_close_async();
                 }
                 standalone
             } else {
@@ -11130,8 +11136,9 @@ impl Host {
             }
             if send_title_list && can_append_prelude(unique && fold_barriers, write_mark, separate) && list.pending_close() {
                 title_tail = Some(*list);
-            } else {
-                list.finish_pending_close();
+            } else if list.pending_close() {
+                crate::submitzones::to(crate::submitzones::Place::TitleClose);
+                list.finish_pending_close_async();
             }
             // A list that ends at a bottom-of-pipe value write a queue may
             // wait for ends a group: the fence is signalled behind it, and
@@ -11195,6 +11202,8 @@ impl Host {
         crate::poolheap::send(self);
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
         self.texture_send(this_submission, prelude_sends.as_mut());
+        // 7.5: o que vem daqui ate o small_send (objetos usados pelas listas) tinha o nome de tex_slots.
+        crate::submitzones::to(crate::submitzones::Place::UsedObjects);
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
         // the check's sweep, once a frame.
@@ -11218,14 +11227,18 @@ impl Host {
                 #[cfg(feature = "diagnostics")]
                 crate::barriers::submitted(l);
                 let used = l.take_open_uses();
+                USED_OBJECTS[0].fetch_add(used.len() as u64, Ordering::Relaxed);
                 for object in used.iter().filter(|o| o.in_class()) {
                     if !sent_objects.insert(std::sync::Arc::as_ptr(object) as usize) {
                         continue;
                     }
                     crate::bufobj::lock_event(object);
-                    if matches!(crate::shadow::object_written(object), crate::bufobj::Closed::Sent) {
+                    let t0 = std::time::Instant::now();
+                    if matches!(crate::shadow::object_written_at_submission(object), crate::bufobj::Closed::Sent) {
                         crate::bufobj::sent_at_submission(object.len as u64);
                     }
+                    USED_OBJECTS[1].fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    USED_OBJECTS[2].fetch_add(1, Ordering::Relaxed);
                 }
                 #[cfg(feature = "diagnostics")]
                 if !used.is_empty() {
@@ -11245,6 +11258,7 @@ impl Host {
         }
         // Drain the fed-heap writes announced during preparation. The
         // submission's lists run behind both the scatter and copy queues.
+        crate::submitzones::to(crate::submitzones::Place::HeapSend);
         if crate::heapfeed::queued() {
             self.heap_send(this_submission, prelude_sends.as_mut());
         }
@@ -11261,6 +11275,7 @@ impl Host {
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
+        crate::submitzones::to(crate::submitzones::Place::Tiles);
         crate::sparse::send(self);
         // Tile mappings of the alias pool's reserved copies (`crate::poolheap`),
         // likewise ahead of the lists (larpcity/larp#5693).
@@ -12046,7 +12061,10 @@ impl HostList {
     /// appended after the title's final command.
     pub(crate) fn close_title(&self) {
         self.prepare_close();
-        let can_park = self.gpu_work.load(Ordering::Relaxed) >= GPU_COMMANDS && late() && !dred_on();
+        // 7.1 `LARP_CLOSE_PARALLEL`: o Close() nativo fica na thread que gravou (as 8 tradutoras, em
+        // paralelo) em vez de estacionar a lista para a thread de envio fechar uma a uma. No log da
+        // 7.0 o preludio+fechamento era a maior etapa do envio (15-25 ms por quadro, serial).
+        let can_park = self.gpu_work.load(Ordering::Relaxed) >= GPU_COMMANDS && late() && !dred_on() && !close_parallel();
         #[cfg(feature = "diagnostics")]
         let can_park = can_park && crate::capture::folder().is_none() && !crate::passrec::on();
         if can_park
@@ -12065,11 +12083,36 @@ impl HostList {
     }
 
     fn finish_pending_close(&self) {
+        if !self.pending_close() {
+            return;
+        }
+        // 7.2: o Close() estacionado pode correr numa thread de fechamento (`close_pool`): quem pega
+        // o direito fecha; outra que chegue espera ele terminar (a lista so fica fechada uma vez).
+        if self.close_claim.swap(true, Ordering::AcqRel) {
+            while self.pending_close() {
+                std::thread::yield_now();
+            }
+            return;
+        }
         if self.pending_close() {
             self.close_native();
-            self.pending_close.store(false, Ordering::Relaxed);
+            self.pending_close.store(false, Ordering::Release);
             PENDING_CLOSES.fetch_sub(1, Ordering::Relaxed);
         }
+        self.close_claim.store(false, Ordering::Release);
+    }
+
+    /// 7.2: [`Self::finish_pending_close`] numa thread de fechamento (`LARP_CLOSE_POOL`), na
+    /// thread de envio; o `ExecuteCommandLists` seguinte espera todas ([`close_pool_wait`]).
+    fn finish_pending_close_async(&self) {
+        if !self.pending_close() {
+            return;
+        }
+        if close_pool_threads() == 0 {
+            self.finish_pending_close();
+            return;
+        }
+        close_pool_push(self as *const HostList as usize);
     }
 
     fn prepare_close(&self) {
@@ -14992,6 +15035,7 @@ impl Meter {
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
         let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+        let etapas = crate::submitzones::frame_top();
         let drawn_now = crate::draw::drawn();
         let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
         let thresh = hitch_threshold_us();
@@ -15027,6 +15071,7 @@ impl Meter {
                     copyback_mb = format_args!("{:.2}", back[1] as f64 / 1e6),
                     draws = frame_draws,
                     making = crate::pipeline::making(),
+                    etapas = etapas.as_str(),
                     "hitch: frame interval exceeded threshold"
                 );
             }
@@ -15329,9 +15374,19 @@ impl Meter {
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {gpu:.1} ms \
                  on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
-                 {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions",
+                 {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} unsupported indirect calls dropped",
                 making = crate::pipeline::making(),
             );
+            crate::submitzones::report(frames);
+            if let Some(line) = close_pool_report() {
+                tracing::info!("{line}");
+            }
+            if let Some(line) = crate::driverline::report() {
+                tracing::info!("{line}");
+            }
+            if let Some(line) = used_objects_report() {
+                tracing::info!("{line}");
+            }
             crate::cardzones::report();
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
@@ -15669,20 +15724,28 @@ impl Host {
             }
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
-                let called = std::time::Instant::now();
-                if xefg {
-                    crate::xefg::before_present();
-                }
                 let (sync_interval, flags) = present_params();
-                let present_t0 = std::time::Instant::now();
-                presented(p.swap_chain.Present(sync_interval, flags));
-                note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
-                if xefg {
-                    crate::xefg::after_present();
-                }
-                if flown != 0 {
-                    present_ahead(flown, air, called.elapsed());
-                }
+                // 7.4: o Present vai pela linha do driver, atras das listas deste quadro, e leva a
+                // marca de fim do Reflex (o Streamline gera e compassa os quadros por elas).
+                let swap = p.swap_chain.clone();
+                let reflex = crate::driverline::take_reflex();
+                crate::driverline::run(move || {
+                    let called = std::time::Instant::now();
+                    if xefg {
+                        crate::xefg::before_present();
+                    }
+                    let present_t0 = std::time::Instant::now();
+                    // SAFETY: our swap chain, whose current buffer the list before wrote.
+                    presented(unsafe { swap.Present(sync_interval, flags) });
+                    note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
+                    if xefg {
+                        crate::xefg::after_present();
+                    }
+                    if flown != 0 {
+                        present_ahead(flown, air, called.elapsed());
+                    }
+                    crate::reflex::present_end(reflex);
+                });
             }
             p.meter.frame(p.hwnd);
             #[cfg(feature = "diagnostics")]
@@ -17435,6 +17498,157 @@ enum PreludeWork<T> {
     Sync,
     Fills(Vec<T>),
     TitleBarriers(Vec<crate::barriers::Batch>),
+}
+
+// ---------------------------------------------------------------------------
+// 7.2 Fechamento em paralelo de verdade (`LARP_CLOSE_POOL=N`): as listas traduzidas continuam
+// estacionadas abertas (o preludio da submissao vai pendurado no fim delas, sem lista extra), mas
+// o Close() do driver de cada uma vai para N threads de fechamento em vez de rodar, uma a uma, na
+// thread de envio. Na 7.1 (fechar na tradutora) cada preludio virou uma lista pequena propria:
+// ~200 listas a mais por quadro, e o ganho do Close sumiu em abrir/fechar listas pequenas e no
+// ExecuteCommandLists. Todo `ExecuteCommandLists` de listas nossas (`residency::execute`) espera
+// os fechamentos pendentes antes ([`close_pool_wait`]).
+
+static CLOSE_JOBS: Mutex<std::collections::VecDeque<usize>> = Mutex::new(std::collections::VecDeque::new());
+static CLOSE_READY: std::sync::Condvar = std::sync::Condvar::new();
+static CLOSE_OUT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CLOSE_DONE: std::sync::Condvar = std::sync::Condvar::new();
+static CLOSE_DONE_LOCK: Mutex<()> = Mutex::new(());
+static CLOSE_POOLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CLOSE_WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn close_pool_threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let n = std::env::var("LARP_CLOSE_POOL").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0).min(8);
+        let mut started = 0;
+        for i in 0..n {
+            let ok = std::thread::Builder::new()
+                .name(format!("larp-close-{i}"))
+                .spawn(close_pool_worker)
+                .is_ok();
+            started += usize::from(ok);
+        }
+        if started > 0 {
+            tracing::info!(threads = started, "fechamento em paralelo: o Close() das listas estacionadas em {started} threads (LARP_CLOSE_POOL)");
+        }
+        started
+    })
+}
+
+fn close_pool_run(at: usize) {
+    // SAFETY: a lista vive ate a submissao dela ser executada, e o ExecuteCommandLists
+    // (`close_pool_wait`) espera este fechamento.
+    let list = unsafe { &*(at as *const HostList) };
+    list.finish_pending_close();
+    if CLOSE_OUT.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let _held = CLOSE_DONE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        CLOSE_DONE.notify_all();
+    }
+}
+
+fn close_pool_worker() {
+    crate::host::frame_thread();
+    loop {
+        let at = {
+            let mut jobs = CLOSE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(at) = jobs.pop_front() {
+                    break at;
+                }
+                jobs = CLOSE_READY.wait(jobs).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        close_pool_run(at);
+    }
+}
+
+fn close_pool_push(at: usize) {
+    CLOSE_OUT.fetch_add(1, Ordering::AcqRel);
+    CLOSE_POOLED.fetch_add(1, Ordering::Relaxed);
+    CLOSE_JOBS.lock().unwrap_or_else(|e| e.into_inner()).push_back(at);
+    CLOSE_READY.notify_one();
+}
+
+/// Antes de um `ExecuteCommandLists`: todos os fechamentos entregues terminados (a thread que
+/// espera tambem fecha os que ainda estao na fila).
+pub(crate) fn close_pool_wait() {
+    if CLOSE_OUT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let started = std::time::Instant::now();
+    loop {
+        let job = CLOSE_JOBS.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+        if let Some(at) = job {
+            close_pool_run(at);
+            continue;
+        }
+        let held = CLOSE_DONE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if CLOSE_OUT.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        drop(CLOSE_DONE.wait_timeout(held, std::time::Duration::from_micros(500)).unwrap_or_else(|e| e.into_inner()));
+        if CLOSE_OUT.load(Ordering::Acquire) == 0 {
+            break;
+        }
+    }
+    CLOSE_WAIT_US.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
+/// Linha do relatorio (desde a ultima): listas fechadas nas threads e a espera antes do execute.
+pub(crate) fn close_pool_report() -> Option<String> {
+    let pooled = CLOSE_POOLED.swap(0, Ordering::Relaxed);
+    let wait = CLOSE_WAIT_US.swap(0, Ordering::Relaxed);
+    (pooled > 0).then(|| format!("fechamento em paralelo: {pooled} listas fechadas nas threads, envio esperou {:.1} ms por elas", wait as f64 / 1000.0))
+}
+
+/// 7.7: na etapa used_objects: usos de objetos vistos nas listas, us nas subidas, objetos subidos/olhados.
+static USED_OBJECTS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn used_objects_report() -> Option<String> {
+    let v = USED_OBJECTS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    (v[0] > 0).then(|| {
+        format!(
+            "used_objects: {} usos de objetos nas listas, {} objetos olhados, {:.1} ms nas subidas deles",
+            v[0],
+            v[2],
+            v[1] as f64 / 1000.0
+        )
+    })
+}
+
+/// 7.4: `Signal` numa fila, pela linha do driver ([`crate::driverline`]): na ordem das outras chamadas.
+fn q_signal(queue: &ID3D12CommandQueue, fence: &ID3D12Fence, value: u64, what: &'static str) {
+    let (queue, fence) = (queue.clone(), fence.clone());
+    crate::driverline::run(move || {
+        // SAFETY: nossa fila e uma cerca nossa.
+        if let Err(e) = unsafe { queue.Signal(&fence, value) } {
+            fail(format_args!("{what} ({e})"));
+        }
+    });
+}
+
+/// 7.4: `Wait` numa fila, pela linha do driver.
+fn q_wait(queue: &ID3D12CommandQueue, fence: &ID3D12Fence, value: u64, what: &'static str) {
+    let (queue, fence) = (queue.clone(), fence.clone());
+    crate::driverline::run(move || {
+        // SAFETY: nossa fila e uma cerca nossa, num valor cujo sinal vem antes na mesma linha.
+        if let Err(e) = unsafe { queue.Wait(&fence, value) } {
+            fail(format_args!("{what} ({e})"));
+        }
+    });
+}
+
+/// 7.1 `LARP_CLOSE_PARALLEL=1`: listas traduzidas fechadas por quem as gravou.
+fn close_parallel() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(std::env::var("LARP_CLOSE_PARALLEL").ok().as_deref().map(str::trim), Some("1" | "on" | "sim"));
+        if on {
+            tracing::info!("fechamento paralelo: cada lista traduzida fecha na thread que a gravou (LARP_CLOSE_PARALLEL)");
+        }
+        on
+    })
 }
 
 fn can_append_prelude(unique: bool, write_mark: bool, separate: bool) -> bool {

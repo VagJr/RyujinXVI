@@ -90,6 +90,20 @@ fn render_ratio() -> Option<f32> {
     (bits != 0).then(|| f32::from_bits(bits))
 }
 
+/// 7.0 `LARP_MIP_BIAS_RATIO`: a razao render/tela a usar enquanto o upscaler
+/// ainda nao rodou. O jogo cria quase todos os samplers no carregamento, antes
+/// do primeiro dispatch do DLSS, e eles ficavam sem bias nenhum (texturas
+/// borradas com DLSS ligado).
+fn fallback_ratio() -> Option<f32> {
+    static RATIO: OnceLock<Option<f32>> = OnceLock::new();
+    *RATIO.get_or_init(|| {
+        std::env::var("LARP_MIP_BIAS_RATIO")
+            .ok()
+            .and_then(|v| v.trim().replace(',', ".").parse::<f32>().ok())
+            .filter(|r| r.is_finite() && *r > 0.0 && *r < 1.0)
+    })
+}
+
 fn describe(mode: Mode) -> String {
     match mode {
         Mode::Off => "off, the title's own bias".into(),
@@ -217,7 +231,7 @@ pub(crate) fn adjust(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
     if mode == Mode::Off {
         return desc;
     }
-    let ratio = render_ratio();
+    let ratio = render_ratio().or_else(fallback_ratio);
     let (out, verdict) = apply(desc, offset(mode, ratio));
     if SUMMARISED.load(Relaxed) {
         return out;

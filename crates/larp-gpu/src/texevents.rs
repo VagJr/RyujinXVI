@@ -814,6 +814,12 @@ impl Hosted {
         self.early_state.give()
     }
 
+    /// 7.1: entregue a uma thread que a faz antes (na fila ou sendo feita) e ainda nao feita:
+    /// `texture()` agora esperaria por ela.
+    pub(crate) fn being_made_early(&self) -> bool {
+        self.made.get().is_none() && self.early_state.0.load(Relaxed) == EARLY_GIVEN
+    }
+
     pub(crate) fn not_given_early(&self) {
         self.early_state.not_given();
     }
@@ -1238,18 +1244,38 @@ fn send_late(late: &Arc<Late>) {
     static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>> = OnceLock::new();
     let thread = THREAD.get_or_init(|| {
         let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
-        let work = move || {
-            crate::host::frame_thread();
-            for late in receive {
-                read_late(&late, false);
+        // Varias threads de textura (LARP_TEX_THREADS, padrao 4): numa rajada de
+        // texturas novas (mirar com zoom, entrar numa rua cheia) uma thread so
+        // ficava para tras e o envio do quadro lia e destilava o resto na hora
+        // (texture_send de 60-90 ms). Cada textura e lida por uma thread so.
+        let threads = std::env::var("LARP_TEX_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(4)
+            .clamp(1, 8);
+        let receive = Arc::new(Mutex::new(receive));
+        let mut started = 0;
+        for i in 0..threads {
+            let receive = receive.clone();
+            let work = move || {
+                crate::host::frame_thread();
+                loop {
+                    let next = receive.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(late) = next else { break };
+                    read_late(&late, false);
+                }
+            };
+            match std::thread::Builder::new().name(format!("larp-textures-{i}")).spawn(work) {
+                Ok(_) => started += 1,
+                Err(e) => tracing::warn!("texture events: a texture thread less: {e}"),
             }
-        };
-        match std::thread::Builder::new().name("larp-textures".into()).spawn(work) {
-            Ok(_) => Some(Mutex::new(send)),
-            Err(e) => {
-                tracing::warn!("texture events: no texture thread, the drains read the textures' bytes: {e}");
-                None
-            }
+        }
+        if started == 0 {
+            tracing::warn!("texture events: no texture thread, the drains read the textures' bytes");
+            None
+        } else {
+            tracing::info!(threads = started, "texture events: threads that read and detile the textures (LARP_TEX_THREADS)");
+            Some(Mutex::new(send))
         }
     });
     if let Some(send) = thread {
@@ -4319,11 +4345,7 @@ pub(crate) fn take() -> Option<Drained> {
         });
         match taken {
             Ok(taken) => break taken?,
-            Err(unread) => {
-                for late in &unread {
-                    read_late(late, true);
-                }
-            }
+            Err(unread) => read_unread(&unread),
         }
     };
     add(DRAINS, 1);
@@ -4354,6 +4376,63 @@ pub(crate) fn take() -> Option<Drained> {
     #[cfg(feature = "diagnostics")]
     add(DRAIN_US, began.elapsed().as_micros() as u64);
     Some(Drained { unbind, uploads, mirrors, remakes })
+}
+
+// ---------------------------------------------------------------------------
+// 7.7 DRENO COM AJUDANTES (`LARP_TEX_DRAIN_HELPERS`, padrao 6).
+//
+// Ao mirar (zoom) o jogo pede uma rajada de texturas; as que as threads de textura ainda nao
+// leram, o dreno do envio lia e destilava uma por uma, na thread de envio: tex_drain de 18 a 51 ms
+// num quadro no log da 7.6, a queda de ~5 fps por 2 s ao segurar a mira. Agora a lista e dividida
+// entre ajudantes temporarios e a propria thread de envio, que leem ao mesmo tempo (cada textura e
+// lida por uma thread so, como no pool). O resultado e o mesmo de antes: nenhuma textura sai do
+// dreno sem os seus bytes.
+
+static DRAIN_HELPED: AtomicU64 = AtomicU64::new(0);
+static DRAIN_HELP_RUNS: AtomicU64 = AtomicU64::new(0);
+
+fn drain_helpers() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let n = std::env::var("LARP_TEX_DRAIN_HELPERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(6)
+            .min(12);
+        if n > 0 {
+            tracing::info!(helpers = n, "texturas: o dreno do envio le as texturas pendentes com ajudantes (LARP_TEX_DRAIN_HELPERS)");
+        }
+        n
+    })
+}
+
+fn read_unread(unread: &[Arc<Late>]) {
+    let helpers = drain_helpers().min(unread.len().saturating_sub(1));
+    if helpers == 0 {
+        for late in unread {
+            read_late(late, true);
+        }
+        return;
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        while let Some(late) = unread.get(next.fetch_add(1, Relaxed)) {
+            read_late(late, true);
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..helpers {
+            s.spawn(work);
+        }
+        work();
+    });
+    DRAIN_HELP_RUNS.fetch_add(1, Relaxed);
+    let helped = DRAIN_HELPED.fetch_add(unread.len() as u64, Relaxed) + unread.len() as u64;
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let runs = DRAIN_HELP_RUNS.load(Relaxed);
+    if runs.is_power_of_two() && SAID.swap(runs, Relaxed) != runs {
+        tracing::info!(drenos = runs, texturas = helped, "texturas: drenos que leram pendentes com ajudantes (ate agora)");
+    }
 }
 
 /// The host state of the registry's textures after a drain.

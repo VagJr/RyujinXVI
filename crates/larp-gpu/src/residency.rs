@@ -149,6 +149,20 @@ fn prune(p: &mut Paging, retired: &mut Vec<ID3D12Resource>) {
 /// The lists must be closed, valid for this queue, and their resources
 /// kept alive until the GPU completes the batch.
 pub(crate) unsafe fn execute(queue: &ID3D12CommandQueue, lists: &[Option<ID3D12CommandList>]) {
+    // 7.4: na linha do driver (`LARP_DRIVER_LINE`): a thread de envio segue preparando.
+    if crate::driverline::defer() {
+        let (queue, lists) = (queue.clone(), lists.to_vec());
+        // SAFETY: o mesmo pedido, feito na linha, na ordem.
+        crate::driverline::run(move || unsafe { execute_now(&queue, &lists) });
+        return;
+    }
+    // SAFETY: o pedido do chamador.
+    unsafe { execute_now(queue, lists) };
+}
+
+unsafe fn execute_now(queue: &ID3D12CommandQueue, lists: &[Option<ID3D12CommandList>]) {
+    // 7.2: nenhuma lista nossa vai fechando numa thread de fechamento (`LARP_CLOSE_POOL`).
+    crate::host::close_pool_wait();
     gate(queue);
     // SAFETY: the caller meets ExecuteCommandLists' requirements.
     unsafe { queue.ExecuteCommandLists(lists) };

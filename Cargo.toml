@@ -49,6 +49,7 @@ opus-pure = "0.2.4"
 mimalloc = { version = "0.1.52", default-features = false }
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(pgo_gen)'] }
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 
@@ -79,6 +80,14 @@ lto = "fat"
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
+
+# This PC's build (compilar-vodka-mod.ps1): fat LTO, one codegen unit, no
+# debug lines; with this processor's instructions (-Ctarget-cpu=native).
+[profile.fast]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+debug = false
 
 # The profiling build: release code generation plus the `tracy` feature
 # (`cargo build --profile tracy -p larp --features tracy`), in its own

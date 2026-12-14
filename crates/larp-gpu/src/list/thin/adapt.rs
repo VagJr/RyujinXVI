@@ -19,8 +19,9 @@
 //! stays with it) and needs no other change to a list.
 //!
 //! [`Adapt`] tries each way for a [`WINDOW`] in turn, [`PAIRS`] times, then
-//! keeps the faster for [`HOLD`] and tries again ([`RETRY`] after a trial
-//! that could compare too few pairs). A window is scored by its
+//! keeps the faster for the rest of the run. Repeating the A/B during play
+//! changes worker ownership and adds avoidable frame-time variance. A trial
+//! with too few comparable pairs is retried after [`RETRY`]. A window is scored by its
 //! mean frame time, plus half the mean change from one frame to the next
 //! (uneven frames count against a way even when the mean is shorter), plus a
 //! quarter of how far its longest frame lies above the mean (a way that
@@ -40,11 +41,8 @@ pub(super) const WINDOW: Duration = Duration::from_millis(1000);
 const SETTLE: Duration = Duration::from_millis(200);
 /// Windows of each way per trial.
 pub(super) const PAIRS: usize = 6;
-/// How long the better way is kept before the next trial.
-pub(super) const HOLD: Duration = Duration::from_secs(60);
 /// After a trial that could compare too few pairs (menus, a loading screen),
-/// how long until the next: not [`HOLD`], which kept the title's threads for
-/// the first ~33 s in the world after every start (JokieDev on #3863, -12%).
+/// how long until the next. A menu must not lock in a meaningless result.
 pub(super) const RETRY: Duration = Duration::from_secs(5);
 /// Neighbouring windows are compared only if their draws a frame are within
 /// this share of each other.
@@ -54,7 +52,7 @@ const LIKE_DRAWS: f64 = 0.20;
 const FEW_DRAWS: f64 = 500.0;
 /// The share by which deferring must score better in a pair to count as a
 /// win.
-const MARGIN: f64 = 0.03;
+const MARGIN: f64 = 0.05;
 /// The weight of the frame-to-frame change in a window's score.
 const UNEVEN: f64 = 0.5;
 /// The weight of the longest frame's distance above the mean.
@@ -129,9 +127,9 @@ pub(super) fn verdict(pairs: &[(Window, Window)]) -> Verdict {
     ratios.sort_by(f64::total_cmp);
     let n = ratios.len();
     let ratio = if n == 0 { 1.0 } else if n % 2 == 1 { ratios[n / 2] } else { (ratios[n / 2 - 1] + ratios[n / 2]) / 2.0 };
-    // Most pairs, and at least half the trial's (a trial of few usable
-    // pairs keeps the title's threads).
-    let defer = n * 2 >= PAIRS && wins * 2 > n && ratio < 1.0 - MARGIN;
+    // A partial trial can straddle a load transition (menu -> world). Require
+    // every scheduled pair to have comparable work before selecting a mode.
+    let defer = n >= PAIRS && wins * 2 > n && ratio < 1.0 - MARGIN;
     Verdict { defer, pairs: n, wins, ratio }
 }
 
@@ -142,6 +140,8 @@ enum Phase {
     Trying { since: Instant, defer: bool, window: Window, waiting: Option<Window>, pairs: Vec<(Window, Window)> },
     /// Keeping a way until `until`.
     Keeping { until: Instant },
+    /// A useful comparison selected the strategy for this process.
+    Settled,
 }
 
 /// The controller: told of each presented frame, says which way to
@@ -172,6 +172,11 @@ impl Adapt {
         self.defer
     }
 
+    /// Whether a useful comparison selected the strategy for this run.
+    pub(super) fn settled(&self) -> bool {
+        matches!(&self.phase, Phase::Settled)
+    }
+
     /// A frame presented at `now`, with `drawn` draws counted so far. A
     /// verdict when a trial ends.
     pub(super) fn frame(&mut self, now: Instant, drawn: u64) -> Option<Verdict> {
@@ -185,6 +190,7 @@ impl Adapt {
         self.last_ms = ms;
         self.drawn = Some(drawn);
         match &mut self.phase {
+            Phase::Settled => None,
             Phase::Keeping { until } => {
                 if now >= *until {
                     self.defer = true;
@@ -221,9 +227,15 @@ impl Adapt {
                     return None;
                 }
                 let v = verdict(pairs);
-                self.defer = v.defer;
-                let next = if v.pairs * 2 < PAIRS { RETRY } else { HOLD };
-                self.phase = Phase::Keeping { until: now + next };
+                if v.pairs >= PAIRS {
+                    self.defer = v.defer;
+                    self.phase = Phase::Settled;
+                } else {
+                    // Keep the workers active while waiting for enough
+                    // in-world samples; the next complete trial can decide.
+                    self.defer = true;
+                    self.phase = Phase::Keeping { until: now + RETRY };
+                }
                 Some(v)
             }
         }
@@ -315,13 +327,12 @@ mod tests {
 
     #[test]
     fn a_trial_in_the_menus_is_retried_soon_not_held() {
-        // JokieDev on #3863: the menus' trial (no usable pairs) held the
-        // title's threads for HOLD, about 33 s into the world.
+        // A menu trial with no usable pairs must retry soon, not settle.
         let (mut at, mut drawn) = (Instant::now(), 0);
         let mut a = Adapt::new(at);
         let menus = run(&mut a, &mut at, &mut drawn, 14.0, |defer, _| (if defer { 10.0 } else { 16.0 }, 120));
         assert_eq!(menus[0].pairs, 0, "{menus:?}");
-        // In the world, well inside HOLD: a real trial has decided already.
+        // In the world, a complete comparison selects the route.
         let world = run(&mut a, &mut at, &mut drawn, 20.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
         assert_eq!(world.len(), 1, "{world:?}");
         assert!(world[0].defer && world[0].pairs == PAIRS, "{world:?}");
@@ -338,24 +349,21 @@ mod tests {
     }
 
     #[test]
-    fn the_way_is_kept_for_the_hold_then_tried_again() {
+    fn a_complete_comparison_keeps_its_choice_for_the_run() {
         let (mut at, mut drawn) = (Instant::now(), 0);
         let mut a = Adapt::new(at);
         let v = run(&mut a, &mut at, &mut drawn, 14.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
         assert_eq!(v.len(), 1);
-        // Kept: no trial (no switching) until the hold ends.
+        // A complete comparison settles the mode; there is no later A/B.
         let mut switched = false;
-        let end = at + HOLD - Duration::from_secs(1);
+        let end = at + Duration::from_secs(600);
         while at < end {
             at += Duration::from_millis(25);
             drawn += 6000;
             assert!(a.frame(at, drawn).is_none());
             switched |= !a.defer();
         }
-        assert!(!switched);
-        // Then tried again, and the second trial ends with a verdict too.
-        let v = run(&mut a, &mut at, &mut drawn, 16.0, |defer, _| (if defer { 40.0 } else { 33.0 }, 6000));
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert!(!v[0].defer);
+        assert!(a.settled());
+        assert_eq!(a.defer(), !switched);
     }
 }

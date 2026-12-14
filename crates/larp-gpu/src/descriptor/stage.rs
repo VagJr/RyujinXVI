@@ -139,6 +139,22 @@ const BLOCK: u32 = 256;
 /// the submitting thread looks.
 const IDLE_FRAMES: u64 = 4;
 const SWEEP_FRAMES: u64 = 4;
+
+/// 6.2/6.3 (`LARP_VIEW_IDLE_FRAMES`, padrao 16; a 6.2 usava 30): quadros sem uso ate uma vista
+/// guardada ser solta. Com 4 (~160 ms a 25 fps), um carro que saia da camera
+/// por um instante perdia as vistas das suas texturas e buffers, e na volta
+/// cada uma era feita de novo dentro da traducao dos draws: o custo de
+/// "primeiro contato" de cada objeto que entra na cena, a cada vez.
+fn idle_frames() -> u64 {
+    static N: OnceLock<u64> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_VIEW_IDLE_FRAMES")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(16)
+            .clamp(IDLE_FRAMES, 600)
+    })
+}
 /// The views of per-frame memory a thread has in one set at most: past it
 /// the thread begins another set within the frame (a title that presents
 /// nothing for a long time has no frames to end one).
@@ -724,7 +740,7 @@ fn clear_answer(entry: Option<&Entry>, generation: u32) {
     if let Some(e) = entry {
         let key = e.key.load(Acquire);
         if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
-            moved_now();
+            moved_at(key as u32);
             count(N::Cleared);
         }
     }
@@ -732,7 +748,7 @@ fn clear_answer(entry: Option<&Entry>, generation: u32) {
 
 fn mark_met(kept: &Kept) {
     if !kept.met.swap(true, AcqRel) {
-        moved_now();
+        moved_at(kept.staged.index);
         count(N::MetPlaced);
     }
 }
@@ -823,7 +839,7 @@ pub(crate) fn changed(start: u64, end: u64) {
                 && start < to
                 && heap.owner[slot as usize].compare_exchange(set.serial, 0, AcqRel, Relaxed).is_ok()
             {
-                moved_now();
+                moved_at(heap.base.wrapping_add(slot));
                 count(N::Cleared);
             }
         }
@@ -844,8 +860,52 @@ pub(crate) fn changed(start: u64, end: u64) {
 /// nothing met it, so the list's word for it stands.
 static MOVED: AtomicU64 = AtomicU64::new(0);
 
+/// Sem o slot que mudou: conta como mudanca em todos ([`moved_at`]).
+#[allow(dead_code)]
 fn moved_now() {
-    MOVED.fetch_add(1, Release);
+    let v = MOVED.fetch_add(1, SeqCst) + 1;
+    MOVED_ALL_AT.fetch_max(v, SeqCst);
+    MOVED_DONE.fetch_add(1, SeqCst);
+}
+
+/// [`MOVED`] contado, e anotado na regiao do slot que mudou: a lista de
+/// uma tabela cujas palavras nao caem em nenhuma regiao mudada desde que foi
+/// feita continua valendo ([`unmoved`]), em vez de ser refeita inteira a cada
+/// mudanca em qualquer lugar do heap (o que fazia cada textura que entrava ou
+/// saia no streaming, andando pela cidade, refazer as tabelas de todos os draws).
+fn moved_at(slot: u32) {
+    let v = MOVED.fetch_add(1, SeqCst) + 1;
+    MOVED_AT[slot as usize % MOVED_REGIONS].fetch_max(v, SeqCst);
+    MOVED_DONE.fetch_add(1, SeqCst);
+}
+
+const MOVED_REGIONS: usize = 8192;
+/// Por regiao de slots (slot % [`MOVED_REGIONS`]): o [`MOVED`] da ultima mudanca nela.
+static MOVED_AT: [AtomicU64; MOVED_REGIONS] = [const { AtomicU64::new(0) }; MOVED_REGIONS];
+/// O [`MOVED`] da ultima mudanca sem slot conhecido (vale para todas as regioes).
+static MOVED_ALL_AT: AtomicU64 = AtomicU64::new(0);
+/// Mudancas ja anotadas na sua regiao (igual a [`MOVED`]: nenhuma pela metade).
+static MOVED_DONE: AtomicU64 = AtomicU64::new(0);
+
+/// Se nenhuma das palavras de uma lista (slots do heap; as com o bit 31 sao
+/// bytes em memoria do titulo, nao slots) caiu numa regiao mudada depois de
+/// `since`, sendo `now` o [`moved`] lido por quem pergunta. Na duvida, nao.
+pub(crate) fn unmoved(words: &[u32], since: u64, now: u64) -> bool {
+    if now <= since {
+        return now == since;
+    }
+    if MOVED_DONE.load(SeqCst) != now || MOVED_ALL_AT.load(SeqCst) > since {
+        return false;
+    }
+    let ok = words.iter().all(|&w| w & (1 << 31) != 0 || MOVED_AT[w as usize % MOVED_REGIONS].load(Acquire) <= since);
+    REGION_ASKED[usize::from(ok)].fetch_add(1, Relaxed);
+    ok
+}
+
+/// Perguntas a [`unmoved`] desde a ultima leitura: (refeitas, poupadas).
+static REGION_ASKED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+pub(crate) fn take_region_asked() -> (u64, u64) {
+    (REGION_ASKED[0].swap(0, Relaxed), REGION_ASKED[1].swap(0, Relaxed))
 }
 
 /// [`MOVED`], read before the [`quick`] loads it is to stand for.
@@ -1271,8 +1331,9 @@ pub(crate) fn left(start: u64, end: u64) {
                 // ([`take_entry`]).
                 let generation = e.generation.load(Acquire);
                 e.generation.store(if generation >= super::GENERATIONS { 1 } else { generation + 1 }, Release);
-                if e.key.swap(0, AcqRel) != 0 {
-                    moved_now();
+                let old = e.key.swap(0, AcqRel);
+                if old != 0 {
+                    moved_at(old as u32);
                 }
             }
             named.free.push(i);
@@ -1710,7 +1771,7 @@ fn put_kept(page: &Page, e: &Entry, held: &mut Option<Arc<Kept>>, kept: &Arc<Kep
     e.used.store(now, Relaxed);
     let was = e.key.swap(new, AcqRel);
     if was != 0 && was != new {
-        moved_now();
+        moved_at(was as u32);
     }
     old
 }
@@ -1765,7 +1826,7 @@ fn take_kept(i: u32, generation: u32) -> Got {
         // its next bind). (A change told after this look finds it in
         // `ranged` and clears the key.)
         if kept.range.is_some_and(|range| met_while_made(range, kept.stamp, mip_stamp)) {
-            moved_now();
+            moved_at(kept.staged.index);
             count(N::MetWhileMade);
             retire(Ended::Kept(kept.clone()));
             return Got::Staged(Taken::kept(&kept, Found::Table, true));
@@ -1783,7 +1844,7 @@ fn take_kept(i: u32, generation: u32) -> Got {
     // Its resource released while it was made (`forgot` found its key
     // not yet there): forgotten here.
     if view_at(i, generation).is_none() && e.key.compare_exchange(new, 0, AcqRel, Relaxed).is_ok() {
-        moved_now();
+        moved_at(new as u32);
     }
     Got::Staged(Taken::kept(&kept, Found::Table, true))
 }
@@ -1845,7 +1906,7 @@ fn take_entry(r: &Record, make: bool) -> Got {
         // its next bind). (A change told after this look finds it in
         // `ranged` and clears the key.)
         if kept.range.is_some_and(|range| met_while_made(range, kept.stamp, mip_stamp)) {
-            moved_now();
+            moved_at(kept.staged.index);
             count(N::MetWhileMade);
             retire(Ended::Kept(kept.clone()));
             return Got::Staged(Taken::kept(&kept, Found::Table, true));
@@ -1863,7 +1924,7 @@ fn take_entry(r: &Record, make: bool) -> Got {
     // The entry ended while its view was made ([`left`] found its key not
     // yet there): forgotten here.
     if e.generation.load(Acquire) != generation && e.key.compare_exchange(new, 0, AcqRel, Relaxed).is_ok() {
-        moved_now();
+        moved_at(new as u32);
     }
     Got::Staged(Taken::kept(&kept, Found::Table, true))
 }
@@ -1961,7 +2022,7 @@ fn take_placed(i: u32, generation: u32, make: bool) -> Got {
                 // its word is taken again at its next bind). (A change told
                 // after this look finds it in `ranged` and says so on it.)
                 if met_while_made((start, end), kept.stamp, mip_stamp) {
-                    moved_now();
+                    moved_at(kept.staged.index);
                     count(N::MetWhileMade);
                     retire(Ended::Kept(kept.clone()));
                     return Got::Staged(Taken::kept(&kept, Found::Fallback, true));
@@ -2289,7 +2350,7 @@ impl Mine {
         // its set's. (A change told after this look finds it in its set.)
         if SEQ.load(SeqCst) != stamp && met_since(stamp, range) {
             if heap.owner[slot as usize].compare_exchange(self.set.serial, 0, AcqRel, Relaxed).is_ok() {
-                moved_now();
+                moved_at(heap.base.wrapping_add(slot));
             }
             count(N::MetWhileMade);
         }
@@ -2334,7 +2395,7 @@ pub(crate) fn forgot(i: u32, generation: u32) {
     if let Some(e) = entry_made(i) {
         let key = e.key.load(Acquire);
         if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
-            moved_now();
+            moved_at(key as u32);
             count(N::Cleared);
         }
     }
@@ -2400,8 +2461,19 @@ pub(crate) fn sweep() {
     }
     let now = frame + 1;
     let mut ended: Vec<Ended> = Vec::new();
+    // 6.4: a varredura em fatias. Cada passada olha 1 de cada SWEEP_SLICES
+    // paginas (girando), em vez de todas: com as vistas guardadas por mais
+    // tempo ha mais paginas vivas, e varrer todas de uma vez na thread de envio
+    // era um pico a cada 4 quadros. Uma vista e olhada a cada 4 x SWEEP_SLICES
+    // quadros no maximo, abaixo do prazo para solta-la.
+    const SWEEP_SLICES: usize = 4;
+    static SLICE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let slice = SLICE.fetch_add(1, Relaxed) % SWEEP_SLICES;
     for (table, ranged, let_go) in [(&TABLE, &RANGED, N::LetGo), (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced)] {
         for (p, page) in table.0.iter().enumerate() {
+            if p % SWEEP_SLICES != slice {
+                continue;
+            }
             let Some(page) = page.get() else { continue };
             if page.live.load(Acquire) == 0 {
                 continue;
@@ -2412,11 +2484,11 @@ pub(crate) fn sweep() {
                     continue;
                 }
                 let key = e.key.load(Acquire);
-                if key != 0 && (used + IDLE_FRAMES >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
+                if key != 0 && (used + idle_frames() >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
                     continue;
                 }
                 if key != 0 {
-                    moved_now();
+                    moved_at(key as u32);
                 }
                 // (Busy: a making; looked at again next time.)
                 let Ok(mut held) = e.kept.try_lock() else { continue };
@@ -2448,13 +2520,26 @@ pub(crate) fn sweep() {
         // (Retired and let go after the locks.)
         let mut gone: Vec<Arc<Kept>> = Vec::new();
         let mut unindexed: Vec<Arc<Kept>> = Vec::new();
-        if let Some(shared) = shared.write().unwrap_or_else(|e| e.into_inner()).as_mut()
-            && !shared.is_empty()
-        {
-            let idle: Vec<u64> = shared
+        // 6.4: procura as soltas com a trava de leitura (os tradutores que
+        // acham vistas por endereco seguem lendo); a de escrita so se houver o
+        // que soltar, e so para tirar essas. Antes a escrita era pega a cada
+        // varredura, com o mapa inteiro percorrido debaixo dela: todos os
+        // tradutores paravam esperando (travadinhas com mais vistas guardadas).
+        let idle: Vec<u64> = match shared.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(map) if !map.is_empty() => map
                 .iter()
-                .filter(|(_, view)| view.used.load(Relaxed) + IDLE_FRAMES < now)
+                .filter(|(_, view)| view.used.load(Relaxed) + idle_frames() < now)
                 .map(|(key, _)| *key)
+                .collect(),
+            _ => Vec::new(),
+        };
+        if !idle.is_empty()
+            && let Some(shared) = shared.write().unwrap_or_else(|e| e.into_inner()).as_mut()
+        {
+            // Olhadas de novo: usadas entre a leitura e a escrita ficam.
+            let idle: Vec<u64> = idle
+                .into_iter()
+                .filter(|key| shared.get(key).is_some_and(|view| view.used.load(Relaxed) + idle_frames() < now))
                 .collect();
             if !idle.is_empty() {
                 gone.extend(idle.iter().filter_map(|key| shared.remove(key)));
