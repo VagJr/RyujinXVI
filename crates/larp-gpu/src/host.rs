@@ -7358,10 +7358,13 @@ fn late_line(frames: f64) {
     }
     {
         let w: Vec<f64> = LATE_WAITED.iter().map(|w| w.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames).collect();
-        tracing::debug!(
-            "of the waiting for the card in settles, per frame, by what settled: a synchronous submission or present {:.1} ms, \
-             a wait for a memory value {:.1}, title memory changed under shader writes {:.1}, \
-             title memory read {:.1}, a step of ours {:.1}, lists in the air {:.1}, a blocking fence wait {:.1}",
+        // 7.8.2: em info (era debug), so quando houve espera: no 7.8.1 o envio esperou a
+        // placa 10-37 ms por quadro em cena pesada e a 7.7 quase nunca; aqui sai o porque.
+        if w.iter().sum::<f64>() >= 0.5 {
+        tracing::info!(
+            "espera do envio pela placa, ms por quadro, por motivo: envio sincrono ou present {:.1}, \
+             espera por um valor na memoria {:.1}, memoria do jogo mudou sob escrita dos shaders {:.1}, \
+             memoria do jogo lida {:.1}, um passo nosso {:.1}, listas demais no ar {:.1}, espera de fence {:.1}",
             w[WHY_SYNC],
             w[WHY_VALUE],
             w[WHY_STALE],
@@ -7370,6 +7373,7 @@ fn late_line(frames: f64) {
             w[WHY_MOST],
             w[WHY_FENCE],
         );
+        }
     }
     #[cfg(feature = "diagnostics")]
     {

@@ -2547,19 +2547,42 @@ fn claim_idle(e: &Entry, now: u64) -> Option<std::sync::MutexGuard<'_, Option<Ar
 /// for [`IDLE_FRAMES`] frames and of those that answer no more, and ends
 /// the sets of threads that make views no more. Called before a submission
 /// starts, by the thread that submits.
+/// 7.8.2: fatias da varredura (`LARP_SWEEP_SLICES`, 0 a 16; padrao 4; 0 = a do 0.7.3).
+fn sweep_slices() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_SWEEP_SLICES").ok().and_then(|v| v.trim().parse::<usize>().ok()).map_or(4, |n| n.min(16))
+    })
+}
+
 pub(crate) fn sweep() {
     static SWEPT: AtomicU64 = AtomicU64::new(0);
     static STRIPED: OnceLock<bool> = OnceLock::new();
     let striped = *STRIPED
         .get_or_init(|| std::env::var_os("LARP_STRIPED_SWEEP").is_some_and(|v| v == "1"));
     let frame = crate::frame::current();
-    let Some(sweep) = Sweep::claim(&SWEPT, frame, striped) else { return };
+    // 7.8.2: de volta a varredura em fatias da 6.4 (`LARP_SWEEP_SLICES`, padrao 4; 0 = a do
+    // 0.7.3). A do 0.7.3 em faixas (`LARP_STRIPED_SWEEP=1`) passa por 1/4 das paginas a cada
+    // quadro: o mesmo total da varredura inteira a cada 4 quadros, so mais liso (no 7.8.1,
+    // 1-1,5 ms por quadro na thread de envio; na 7.7 ~0,1). As fatias: a cada 4 quadros,
+    // 1 de 4 fatias, girando; cada pagina e vista a cada 16 quadros, abaixo do prazo das
+    // vistas guardadas (30).
+    let slices = sweep_slices();
+    let Some(sweep) = Sweep::claim(&SWEPT, frame, striped && slices == 0) else { return };
+    let slice = if slices != 0 {
+        static SLICE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        Some(SLICE.fetch_add(1, Relaxed) % slices)
+    } else {
+        None
+    };
+    let visits = |index: usize| match slice {
+        Some(s) => index % slices == s,
+        None => sweep.visits(index),
+    };
     let now = frame + 1;
     let mut ended: Vec<Ended> = Vec::new();
-    // 7.8: a varredura em fatias da 6.4 e agora a do 0.7.3 (`LARP_STRIPED_SWEEP=1`, ligada pelo
-    // launcher); o prazo para soltar uma vista segue configuravel (`idle_frames`, vistas_guardadas).
     for (table, ranged, let_go) in [(&TABLE, &RANGED, N::LetGo), (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced)] {
-        for (p, page) in table.0.iter().enumerate().filter(|(p, _)| sweep.visits(*p)) {
+        for (p, page) in table.0.iter().enumerate().filter(|(p, _)| visits(*p)) {
             let Some(page) = page.get() else { continue };
             if page.live.load(Acquire) == 0 {
                 continue;
@@ -2595,13 +2618,21 @@ pub(crate) fn sweep() {
         }
     }
     for (i, shared) in SHARED.iter().enumerate() {
-        if !sweep.visits(i) {
+        if !visits(i) {
             continue;
         }
         // (Retired and let go after the locks.)
         let mut gone: Vec<Arc<Kept>> = Vec::new();
         let mut unindexed: Vec<Arc<Kept>> = Vec::new();
-        if let Some(shared) = shared.write().unwrap_or_else(|e| e.into_inner()).as_mut()
+        // 7.8.2 (da 6.4): procura com a trava de leitura (as tradutoras que acham
+        // vistas por endereco seguem lendo); a de escrita so se houver o que soltar.
+        let any_idle = shared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|map| map.values().any(|view| view.used.load(Relaxed) + idle_frames() < now));
+        if any_idle
+            && let Some(shared) = shared.write().unwrap_or_else(|e| e.into_inner()).as_mut()
             && !shared.is_empty()
         {
             gone = take_idle(shared, now, |view| view.used.load(Relaxed));
@@ -2619,7 +2650,7 @@ pub(crate) fn sweep() {
         drop(unindexed);
     }
     retire_all(ended);
-    if !sweep.visits(0) {
+    if !visits(0) {
         return;
     }
     // Threads that make views of per-frame memory no more: their sets end.

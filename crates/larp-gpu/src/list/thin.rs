@@ -426,6 +426,18 @@ impl Front {
         if behind < backlog {
             return;
         }
+        // 7.8.2: so divide se um tradutor pode pegar a parte nova (ver
+        // `split_busy_queue`). Sem esperar pela trava: ocupada, divide como antes.
+        let busy = split_busy_queue();
+        if busy != 0
+            && let Ok(ready) = READY.try_lock()
+            && ready.idle == 0
+            && ready.queue.len() >= busy
+        {
+            drop(ready);
+            SPLITS_HELD.fetch_add(1, Relaxed);
+            return;
+        }
         self.split();
     }
 
@@ -866,6 +878,38 @@ static WORK: Condvar = Condvar::new();
 // draining a non-required background list yields at the very next chunk boundary
 // (1 chunk) so required work never waits behind multi-chunk future-frame lists.
 const WORKER_QUANTUM: usize = 1;
+
+/// 7.8.2: o 0.7.3 passou a troca de gravacao entre tradutores para cada pedaco
+/// (`WORKER_QUANTUM = 1`); com o nucleo de traducao sempre ha um envio esperando,
+/// e cada pedaco virava uma tentativa de troca (trava do READY a cada pedaco).
+/// A 7.7 (0.7.0) trocava a cada 4. `LARP_THIN_QUANTUM` (1 a 16), padrao 4.
+fn worker_quantum() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_THIN_QUANTUM")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map_or(4, |n| n.clamp(1, 16))
+            .max(WORKER_QUANTUM)
+    })
+}
+
+/// 7.8.2: dividir uma lista so ajuda quando um tradutor pode pegar a parte
+/// nova logo. Com todos ocupados e gravacoes ja na fila, a parte so espera e
+/// custa uma lista a mais, o estado refeito e mais trabalho no envio (no 7.8.1
+/// em cena pesada: 10 mil partes e 200 mil comandos de estado refeitos a cada
+/// 10 s). `LARP_THIN_SPLIT_BUSY` (padrao 2): com nenhum tradutor livre e ao
+/// menos tantas gravacoes na fila, nao divide agora (tenta no proximo pedaco).
+/// 0 desliga (divide como na 7.7).
+fn split_busy_queue() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_THIN_SPLIT_BUSY").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(2)
+    })
+}
+
+/// Partes que nao foram feitas porque os tradutores estavam todos ocupados.
+static SPLITS_HELD: AtomicU64 = AtomicU64::new(0);
 static SUBMITTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn default_on_flag(asked: Option<&str>) -> bool {
@@ -1534,7 +1578,7 @@ impl Recording {
                         completed += 1;
                         if worker
                             && SUBMITTING.load(Acquire) != 0
-                            && completed.is_multiple_of(WORKER_QUANTUM)
+                            && completed.is_multiple_of(worker_quantum())
                             && !self.required.load(Acquire)
                             && inner.has_pending()
                             && !wake
@@ -2106,6 +2150,14 @@ pub(crate) fn submit_begin(lists: &[This]) -> Begun {
 /// O resto de [`submitted`]: espera (e ajuda) as traducoes; as listas nossas
 /// a rodar, e as gravacoes a manter vivas ate destaca-las. A espera e a do
 /// 0.7.3 (reforco do dono, acordar tradutoras, fila olhada so quando muda).
+/// 7.8.2: a espera mais longa de uma volta do envio por uma gravacao em traducao (us).
+fn core_wait_step_us() -> u64 {
+    static N: OnceLock<u64> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_THIN_WAIT_US").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(1000, |n| n.clamp(100, 5000))
+    })
+}
+
 pub(crate) fn submit_finish(begun: Begun) -> Finished {
     let Begun { out, slots, mut pending, priority, thin_t0, closed_us, lists, on_core } = begun;
     let wait_t0 = std::time::Instant::now();
@@ -2137,13 +2189,18 @@ pub(crate) fn submit_finish(begun: Begun) -> Finished {
         if let Some(rec) = first {
             run_inline(rec);
         }
-        let mut check_ready = true;
+        // 7.8.2: como na 7.7, a fila e olhada a cada volta e a espera e de 1 ms. O 0.7.3
+        // so olhava a fila de novo depois de um tempo esgotado de 5 ms: com as tradutoras
+        // todas ocupadas, a thread de envio dormia ate 5 ms numa gravacao que ninguem
+        // pegou, em vez de traduzi-la ela mesma (no 7.8.1, cena pesada: 1-2,5 s de espera
+        // por traducao a cada 10 s, contra 0,1-0,6 s na 7.7). `LARP_THIN_WAIT_US` (padrao 1000).
+        let step = std::time::Duration::from_micros(core_wait_step_us());
         loop {
             pending.retain(|r| !r.done());
             if pending.is_empty() {
                 break;
             }
-            if check_ready {
+            {
                 let claimed = {
                     let mut ready = held(&READY);
                     let mut found = None;
@@ -2159,7 +2216,6 @@ pub(crate) fn submit_finish(begun: Begun) -> Finished {
                     run_inline(rec);
                     continue;
                 }
-                check_ready = false;
             }
             if demand_boost {
                 for rec in &pending {
@@ -2170,10 +2226,7 @@ pub(crate) fn submit_finish(begun: Begun) -> Finished {
             let inner = held(&target.inner);
             if !target.done() {
                 let start = (threshold != 0).then(std::time::Instant::now);
-                let notified = target.wait_for_change(inner, true, std::time::Duration::from_millis(5));
-                if !notified {
-                    check_ready = true;
-                }
+                let _ = target.wait_for_change(inner, true, step);
                 if let Some(start) = start {
                     sleep_us += start.elapsed().as_micros() as u64;
                     waits += 1;
@@ -4070,6 +4123,7 @@ fn split_report(now: std::time::Instant) {
             }
             tracing::info!(
                 partes = splits - s0,
+                partes_seguradas_tradutores_ocupados = SPLITS_HELD.swap(0, Relaxed),
                 comandos_de_estado_refeitos = prefix - p0,
                 esperas_por_tabela = TABLE_WAITS.swap(0, Relaxed),
                 espera_tabela_ms = TABLE_WAIT_US.swap(0, Relaxed) / 1000,

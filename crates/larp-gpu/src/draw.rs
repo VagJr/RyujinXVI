@@ -4761,17 +4761,38 @@ impl State {
             once!("rectangle pipeline: drawn with another topology");
         }
         let p = self.quad_pipeline(p);
+        // 7.8.2: 1 draw em 32 medido (bind, entradas, alvos), como na 7.7, para
+        // o relatorio "custo medio da traducao de um draw".
+        let sample = DRAW_PARTS_TICK.with(|t| {
+            let n = t.get().wrapping_add(1);
+            t.set(n);
+            n & 31 == 0
+        });
+        DRAW_SAMPLING.set(sample);
+        let t0 = sample.then(std::time::Instant::now);
         if !self.bind(list, p, false) {
+            DRAW_SAMPLING.set(false);
             #[cfg(feature = "diagnostics")]
             my_counter_shard().failed(path, PrepFailure::Bind);
             return false;
         }
+        let t1 = sample.then(std::time::Instant::now);
         if !self.input_buffers(list, p.slots, indexed) {
+            DRAW_SAMPLING.set(false);
             #[cfg(feature = "diagnostics")]
             my_counter_shard().failed(path, PrepFailure::Geometry);
             return false;
         }
+        let t2 = sample.then(std::time::Instant::now);
         self.targets_used(list);
+        if let (Some(t0), Some(t1), Some(t2)) = (t0, t1, t2) {
+            let t3 = std::time::Instant::now();
+            DRAW_PARTS[0].fetch_add((t1 - t0).as_nanos() as u64, Ordering::Relaxed);
+            DRAW_PARTS[1].fetch_add((t2 - t1).as_nanos() as u64, Ordering::Relaxed);
+            DRAW_PARTS[2].fetch_add((t3 - t2).as_nanos() as u64, Ordering::Relaxed);
+            DRAW_PARTS[3].fetch_add(1, Ordering::Relaxed);
+        }
+        DRAW_SAMPLING.set(false);
         #[cfg(feature = "diagnostics")]
         {
             use std::hash::{Hash, Hasher};
@@ -4980,6 +5001,9 @@ impl State {
             unsafe { l.SetDescriptorHeaps(&heaps[..count]) };
             self.host_heaps = self.heaps;
             self.host_roots = [0; 2];
+            // 7.8.2: `heap_buffers` pode ser pedido de novo nesta lista com outro
+            // heap de vistas: o atalho por lista dele cai.
+            self.heap_tables[0] = (0, 0);
         }
         let root = p.root.as_raw() as usize;
         if self.host_roots[usize::from(compute)] != root {
@@ -5038,7 +5062,10 @@ impl State {
                 set_pipeline();
             }
             self.host_pipeline = p.pso.as_raw() as usize;
-            if self.noted_pipelines.insert(self.host_pipeline) {
+            // 7.8.2 (da 7.x): os nomes so servem aos relatorios de uma submissao
+            // que falhou ou demorou; `LARP_OPT_PIPELINE_NAMES=0` nao anota (uma
+            // trava e um Arc compartilhado entre os tradutores a cada pipeline).
+            if pipeline_names() && self.noted_pipelines.insert(self.host_pipeline) {
                 list.used_pipeline(&p.name);
             }
             // The title may release the pipeline before it submits the list.
@@ -5108,8 +5135,13 @@ impl State {
             // its view tables through lists (`t<SLOT_TABLES>`).
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
+            let tl0 = DRAW_SAMPLING.get().then(std::time::Instant::now);
             let list_view = if plan.lists {
-                self.table_lists(list, t, plan, compute, list_ctx, &mut made)
+                let v = self.table_lists(list, t, plan, compute, list_ctx, &mut made);
+                if let Some(tl0) = tl0 {
+                    DRAW_PARTS[4].fetch_add(tl0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
+                v
             } else {
                 #[cfg(feature = "diagnostics")]
                 if !plan.table_used.is_empty() {
@@ -5677,6 +5709,13 @@ impl State {
     /// title writes recorded later in the same list are not seen.
     fn heap_buffers(&mut self, list: &HostList) -> Option<u64> {
         let _zone = larp_tracy::zone_fine!("draw: heap buffer views pass");
+        // 7.8.2 (da 7.x): quase todos os draws de uma lista usam o mesmo heap.
+        // Visto antes de achar o heap do titulo e o do host: essa busca se
+        // repetia milhoes de vezes em cena cheia com o passe e a tabela iguais.
+        let list_id = list.id();
+        if self.heap_tables[0].0 == list_id && self.heap_tables[0].1 != 0 {
+            return Some(self.heap_tables[0].1);
+        }
         let heap = self
             .heaps
             .iter()
@@ -5685,7 +5724,7 @@ impl State {
             .find(|h| !h.samplers())?;
         let host = heap.host()?;
         let gpu = host.strides_gpu()?;
-        let asked = (list.id(), gpu);
+        let asked = (list_id, gpu);
         if self.heap_tables[0] == asked {
             return Some(gpu);
         }
@@ -12822,13 +12861,28 @@ mod lasts_tests {
 }
 
 // ---------------------------------------------------------------------------
-// 7.8: a draw.rs e a do VODKA 0.7.3 inteira (ligacoes promovidas, pool de VRAM de bind). As
-// medicoes por draw da 5.x (partes, motivos de tabela, cache de layout) nao existem nela; os
-// relatorios da traducao (`list::thin`) recebem zeros.
+// 7.8: a draw.rs e a do VODKA 0.7.3 (ligacoes promovidas, pool de VRAM de bind). 7.8.2: de
+// volta da 7.x o atalho por lista do `heap_buffers`, os nomes de pipeline opcionais e a
+// medicao de 1 draw em 32; os motivos de tabela e o cache de layout seguem fora (zeros).
 
-/// (bind, tabelas, entradas, amostras, alvos) em us: sem medicao no 0.7.3.
+thread_local! {
+    static DRAW_PARTS_TICK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static DRAW_SAMPLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Das amostras (1 draw em 32): ns em bind, entradas, alvos; amostras; ns nas tabelas dentro do bind.
+static DRAW_PARTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Se uma lista anota os nomes das pipelines que usa (`LARP_OPT_PIPELINE_NAMES=0` desliga).
+fn pipeline_names() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| cfg!(feature = "diagnostics") || !std::env::var("LARP_OPT_PIPELINE_NAMES").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// (bind, entradas, alvos, amostras, tabelas) em us por draw amostrado desde a ultima chamada.
 pub(crate) fn take_draw_parts() -> (f64, f64, f64, u64, f64) {
-    (0.0, 0.0, 0.0, 0, 0.0)
+    let v = DRAW_PARTS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    let n = v[3].max(1) as f64;
+    (v[0] as f64 / n / 1e3, v[1] as f64 / n / 1e3, v[2] as f64 / n / 1e3, v[3], v[4] as f64 / n / 1e3)
 }
 
 /// Motivos de refazer tabelas: sem medicao no 0.7.3.
