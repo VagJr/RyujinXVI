@@ -1972,6 +1972,19 @@ struct CoreState {
 }
 
 static CORE: Mutex<CoreState> = Mutex::new(CoreState { rewrites: 0, pending: Vec::new() });
+/// 7.8.3: avisado quando uma reescrita acaba ([`core_unsettle`]).
+static CORE_MOVED: Condvar = Condvar::new();
+/// 7.8.3: tempo que envios da title esperaram uma reescrita acabar (em vez do sincrono).
+static CORE_REWRITE_WAIT_US: AtomicU64 = AtomicU64::new(0);
+
+/// 7.8.3: quanto um envio espera uma reescrita acabar antes do caminho sincrono
+/// (`LARP_CORE_REWRITE_WAIT_US`, padrao 20000; 300 = como na 7.6-7.8.2).
+fn core_rewrite_wait_us() -> u64 {
+    static N: OnceLock<u64> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_CORE_REWRITE_WAIT_US").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(20_000, |n| n.clamp(100, 200_000))
+    })
+}
 static CORE_SUBMITS: AtomicU64 = AtomicU64::new(0);
 static CORE_SYNC: AtomicU64 = AtomicU64::new(0);
 /// 7.6: envios que esperaram uma reescrita acabar e foram para a thread de envio.
@@ -1994,24 +2007,32 @@ pub(crate) fn core_begin(lists: &[This]) -> Result<Begun, Begun> {
     // 7.6: uma reescrita de tabela dura microssegundos; na 7.4 15-18% dos envios caiam no caminho
     // sincrono (o jogo esperando a traducao) so por coincidir com uma. Agora o envio espera ate
     // 300 us ela acabar, sem segurar nada, e so entao desiste para o sincrono.
+    // 7.8.3: em vez de 300 us girando e depois o caminho sincrono (o jogo traduzindo as
+    // proprias listas e esperando atras das que a reescrita espera: 30-86 envios a cada 10 s
+    // no 7.8.2), espera a reescrita acabar dormindo (`CORE_MOVED`), ate `core_rewrite_wait()`.
+    // Mesmo resultado para as tabelas: no caminho sincrono a traducao tambem parava nas travas
+    // das tabelas que a reescrita escreveu ate ela acabar, e lia as novas.
     let mut core = held(&CORE);
-    if core.rewrites > 0 {
+    if core.rewrites > 0 && REWRITING.get() {
+        // Esta propria thread reescreve: esperar por ela mesma nao acaba.
         drop(core);
+        CORE_SYNC.fetch_add(1, Relaxed);
+        return Err(begun);
+    }
+    if core.rewrites > 0 {
         let since = std::time::Instant::now();
-        loop {
-            std::hint::spin_loop();
-            std::thread::yield_now();
-            core = held(&CORE);
-            if core.rewrites == 0 {
-                CORE_SPUN.fetch_add(1, Relaxed);
-                break;
-            }
-            drop(core);
-            if since.elapsed() >= std::time::Duration::from_micros(300) {
+        let most = std::time::Duration::from_micros(core_rewrite_wait_us());
+        while core.rewrites > 0 {
+            let left = most.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                drop(core);
                 CORE_SYNC.fetch_add(1, Relaxed);
                 return Err(begun);
             }
+            core = CORE_MOVED.wait_timeout(core, left).unwrap_or_else(|e| e.into_inner()).0;
         }
+        CORE_SPUN.fetch_add(1, Relaxed);
+        CORE_REWRITE_WAIT_US.fetch_add(since.elapsed().as_micros() as u64, Relaxed);
     }
     core.pending.retain(|r| !r.done());
     core.pending.extend(begun.slots.iter().flatten().filter(|r| !r.done()).cloned());
@@ -2036,6 +2057,20 @@ fn core_settle() {
     }
     let started = std::time::Instant::now();
     let mut pending = snapshot;
+    // 7.8.3: a reescrita espera so por estas gravacoes: elas passam na frente de tudo
+    // (marcadas como exigidas, com um envio aberto, e levadas ao comeco da fila), as
+    // tradutoras ocupadas com listas mais novas cedem a vez a cada `worker_quantum()`
+    // pedacos, e as livres sao acordadas. Antes a title esperava atras das listas do
+    // quadro seguinte (2,5-2,9 s a cada 10 s em cena pesada no 7.8.2).
+    let _submission = Submission::begin();
+    for rec in &pending {
+        rec.required.store(true, Release);
+    }
+    let (first, wake) = promote_pending(&mut pending, &READY, largest_first());
+    wake_workers(wake);
+    if let Some(rec) = first {
+        rec.run_guarded();
+    }
     loop {
         pending.retain(|r| !r.done());
         if pending.is_empty() {
@@ -2062,13 +2097,19 @@ fn core_settle() {
             target.wait_for_change(inner, true, std::time::Duration::from_millis(1));
         }
     }
-    CORE_SETTLE_US.fetch_add(started.elapsed().as_micros() as u64, Relaxed);
+    let us = started.elapsed().as_micros() as u64;
+    CORE_SETTLE_US.fetch_add(us, Relaxed);
     CORE_SETTLES.fetch_add(1, Relaxed);
+    // 7.8.3: a title esperou a traducao aqui: entra no thin_wait da linha de quadro lento.
+    crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, us);
 }
 
 fn core_unsettle() {
     let mut core = held(&CORE);
     core.rewrites = core.rewrites.saturating_sub(1);
+    if core.rewrites == 0 {
+        CORE_MOVED.notify_all();
+    }
 }
 
 /// Linha do relatorio do nucleo (desde o ultimo).
@@ -2079,10 +2120,12 @@ pub(crate) fn core_report() -> Option<String> {
     let settle_us = CORE_SETTLE_US.swap(0, Relaxed);
     let wait_us = CORE_WAIT_US.swap(0, Relaxed);
     let spun = CORE_SPUN.swap(0, Relaxed);
+    let spun_us = CORE_REWRITE_WAIT_US.swap(0, Relaxed);
     (submits + sync + settles > 0).then(|| {
         format!(
-            "nucleo: {submits} submissoes na thread de envio (esperaram traducao {:.1} ms la; {spun} esperaram uma reescrita acabar), {sync} sincronas (reescrita), {settles} reescritas esperaram {:.1} ms",
+            "nucleo: {submits} submissoes na thread de envio (esperaram traducao {:.1} ms la; {spun} esperaram uma reescrita acabar, {:.1} ms), {sync} sincronas (reescrita), {settles} reescritas esperaram {:.1} ms",
             wait_us as f64 / 1000.0,
+            spun_us as f64 / 1000.0,
             settle_us as f64 / 1000.0
         )
     })

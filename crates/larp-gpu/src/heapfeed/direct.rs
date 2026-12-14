@@ -337,6 +337,96 @@ pub(super) fn write_order() -> std::sync::MutexGuard<'static, ()> {
     WRITE_ORDER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+// ---------------------------------------------------------------------------
+// 7.8.3: ordem das escritas no lugar so entre as que se sobrepoem.
+//
+// A ordem global (`WRITE_ORDER`) fazia as threads de gravacao do jogo copiarem os
+// descritores para a placa uma de cada vez: 20-32 MB por quadro de escritas
+// write-combining pelo PCIe, em fila, nas threads que seguram o quadro. O que o P1
+// (#5707) exige e a ordem de decisao entre escritas que caem nos mesmos bytes; as
+// outras podem ir juntas. Cada escrita decidida (sob o lock do feed, na ordem de
+// decisao) recebe um numero e registra o seu intervalo; antes de copiar, espera so
+// as de numero menor que cruzam o seu intervalo. `LARP_HEAP_DIRECT_PARALLEL=0` volta
+// a ordem global.
+
+/// Se as escritas no lugar que nao se cruzam vao em paralelo.
+pub(super) fn parallel_writes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_HEAP_DIRECT_PARALLEL").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "nao")))
+}
+
+struct InFlight {
+    /// (numero, inicio, fim) das escritas decididas e ainda nao terminadas.
+    writes: Vec<(u64, usize, usize)>,
+    next: u64,
+    waiters: usize,
+}
+
+static IN_FLIGHT: std::sync::Mutex<InFlight> = std::sync::Mutex::new(InFlight { writes: Vec::new(), next: 0, waiters: 0 });
+static IN_FLIGHT_MOVED: std::sync::Condvar = std::sync::Condvar::new();
+/// Escritas que tiveram de esperar outra sobreposta (desde o ultimo relatorio).
+static ORDER_WAITS: AtomicU64 = AtomicU64::new(0);
+
+fn in_flight() -> std::sync::MutexGuard<'static, InFlight> {
+    IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A vez de uma escrita no lugar ([`ordered`]): registrada ao ser decidida, liberada
+/// no `drop`, depois dos bytes copiados.
+pub(super) enum Turn {
+    Global(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>),
+    Ranged { ticket: u64, start: usize, end: usize },
+}
+
+/// Sob o lock do feed: registra a escrita de `[start, end)` (a uniao dos pedacos dela)
+/// na ordem de decisao.
+pub(super) fn ordered(start: usize, end: usize) -> Turn {
+    if !parallel_writes() {
+        return Turn::Global(write_order());
+    }
+    let mut f = in_flight();
+    let ticket = f.next;
+    f.next += 1;
+    f.writes.push((ticket, start, end));
+    Turn::Ranged { ticket, start, end }
+}
+
+impl Turn {
+    /// Sem o lock do feed: espera as escritas decididas antes que cruzam esta.
+    pub(super) fn wait(&self) {
+        let &Turn::Ranged { ticket, start, end } = self else { return };
+        let blocked = |f: &InFlight| f.writes.iter().any(|&(t, a, b)| t < ticket && a < end && start < b);
+        let mut f = in_flight();
+        if !blocked(&f) {
+            return;
+        }
+        ORDER_WAITS.fetch_add(1, Relaxed);
+        f.waiters += 1;
+        while blocked(&f) {
+            f = IN_FLIGHT_MOVED.wait(f).unwrap_or_else(|e| e.into_inner());
+        }
+        f.waiters -= 1;
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let &mut Turn::Ranged { ticket, .. } = self else { return };
+        let mut f = in_flight();
+        if let Some(i) = f.writes.iter().position(|w| w.0 == ticket) {
+            f.writes.swap_remove(i);
+        }
+        if f.waiters != 0 {
+            IN_FLIGHT_MOVED.notify_all();
+        }
+    }
+}
+
+/// Escritas que esperaram outra sobreposta desde a ultima chamada.
+pub(super) fn take_order_waits() -> u64 {
+    ORDER_WAITS.swap(0, Relaxed)
+}
+
 /// Waits until the writes in place of `epoch` (decided before its cut) have
 /// their bytes in the card buffer: a short spin, then yields, then 1 ms sleep
 /// backoff to avoid Windows priority-inversion starvation. The feed's lock is
@@ -370,7 +460,8 @@ pub(super) fn line(frames: f64) {
     tracing::info!(
         "the fed graphics heap written in place (LARP_HEAP_DIRECT=1) per frame: {:.0} ranges ({:.2} MB); \
          queued instead, a copy into the stripe still pending {:.1} ({:.3} MB), \
-         the stripe seen by a submission in flight {:.1} ({:.3} MB); {:.2} % in place",
+         the stripe seen by a submission in flight {:.1} ({:.3} MB); {:.2} % in place; \
+         escritas em paralelo {}, das que esperaram outra sobreposta {:.1}",
         c[0] as f64 / frames,
         c[1] as f64 / 1e6 / frames,
         c[2] as f64 / frames,
@@ -378,6 +469,8 @@ pub(super) fn line(frames: f64) {
         c[4] as f64 / frames,
         c[5] as f64 / 1e6 / frames,
         if all == 0 { 0.0 } else { 100.0 * c[0] as f64 / all as f64 },
+        if parallel_writes() { "sim" } else { "nao" },
+        take_order_waits() as f64 / frames,
     );
 }
 

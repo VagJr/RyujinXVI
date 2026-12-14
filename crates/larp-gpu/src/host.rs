@@ -5194,6 +5194,17 @@ fn flagged_pieces(flags: &[(usize, u32, bool)]) -> std::collections::HashSet<(us
 /// all at once ran the slots out before.
 const LATE_MOST: usize = 256;
 
+/// 7.8.3: listas no ar antes do envio esperar a placa (`LARP_LATE_MOST`, 128 a 1024; padrao
+/// 256 como sempre). No 7.8.2 era o unico motivo da espera pela placa ("listas demais no ar"),
+/// 0,1-1,6 ms por quadro em cena pesada; subir gasta mais slots de descritores dinamicos
+/// (ver acima), entao fica so como chave de teste.
+fn late_most() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_LATE_MOST").ok().and_then(|v| v.trim().parse::<usize>().ok()).map_or(LATE_MOST, |n| n.clamp(128, 1024))
+    })
+}
+
 /// Per host copy, the ranges a submission's shaders may write, as declared
 /// (address, end).
 type Declared = (std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>);
@@ -11073,14 +11084,14 @@ impl Host {
                 sent_at: sent.sent_at,
             }));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes, mark)| Late::Write(at, what, bytes, mark)));
-            *flying >= LATE_MOST
+            *flying >= late_most()
         };
         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
         RELAY_MOVED.notify_one();
         crate::submitzones::to(crate::submitzones::Place::Most);
         if most {
             // Until there are fewer, not until there are none.
-            relay_wait(WHY_MOST, |line| line.lists < LATE_MOST);
+            relay_wait(WHY_MOST, |line| line.lists < late_most());
         } else {
             LINE_MOVED.notify_one();
         }

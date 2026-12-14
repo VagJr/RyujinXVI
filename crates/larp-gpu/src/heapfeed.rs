@@ -2384,13 +2384,17 @@ pub fn written(address: usize, len: usize, event: Event) {
         let direct = if in_place.is_empty() {
             None
         } else {
-            Some((direct::write_order(), direct::writing(in_place.len())))
+            // 7.8.3: so as escritas que se cruzam esperam umas as outras (`direct::ordered`).
+            let lo = in_place.iter().map(|w| w.1 as usize).min().unwrap_or(0);
+            let hi = in_place.iter().map(|w| w.1 as usize + w.2).max().unwrap_or(0);
+            Some((direct::ordered(lo, hi), direct::writing(in_place.len())))
         };
         drop(feed);
         count(HELD_US, held.elapsed().as_micros() as u64);
         // `LARP_HEAP_DIRECT`: the bytes taken in place, with no feed lock
         // held but serialized against each other in announcement order.
         if let Some((order, direct_epoch)) = direct {
+            order.wait();
             for &(from, dst, len) in &in_place {
                 take(from, dst, len);
             }
