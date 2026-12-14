@@ -1478,6 +1478,11 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
         // SAFETY: the title's array of a byte per block, in its image.
         && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0;
     if written || GLOBAL_TABLE_INSIDE.get() {
+        // 7.8.4: um bloco reescrito dentro da reescrita de outro (o byte dele ainda
+        // limpo) entra na conta do quadro das reescritas (`thin_note_rewrite`).
+        if !written {
+            larp_hle::thin_note_rewrite(index as u32);
+        }
         return original(context, block);
     }
     let held = match GLOBAL_TABLE_LOCK.try_lock() {
@@ -1495,11 +1500,24 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
             GLOBAL_TABLE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
         }
     };
+    // 7.8.4: quem esperou outra thread reescrever este bloco acha o byte ja marcado:
+    // so liga o endereco (o original faz isso sozinho), sem esperar traducao nenhuma.
+    let written_now = index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
+        // SAFETY: the title's array of a byte per block, in its image.
+        && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0;
+    if written_now {
+        GLOBAL_TABLE_INSIDE.set(true);
+        let result = original(context, block);
+        GLOBAL_TABLE_INSIDE.set(false);
+        drop(held);
+        return result;
+    }
     GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
     // Lists written down (`LARP_DEFER_LISTS`): the tables the rewrite writes
     // are kept from the draws being translated until it ends. Under the lock
-    // above: one rewrite at a time takes the tables' locks.
-    let drained = larp_hle::thin_drain();
+    // above: one rewrite at a time takes the tables' locks. 7.8.4: with the block,
+    // so a rewrite later in the same frame waits only for the lists that may hold it.
+    let drained = larp_hle::thin_drain(Some(index as u32));
     GLOBAL_TABLE_INSIDE.set(true);
     let result = original(context, block);
     GLOBAL_TABLE_INSIDE.set(false);

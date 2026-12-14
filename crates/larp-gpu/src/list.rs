@@ -3058,8 +3058,16 @@ pub(crate) fn thin_submit_finish(begun: ThinBegun) -> ThinFinished {
 /// rewrite run at a time): while the returned guard lives, the persistent
 /// tables this thread writes are kept from draws being translated (none unless
 /// lists are written down).
-pub fn thin_drain() -> Option<impl Sized> {
-    thin::drain()
+pub fn thin_drain(block: Option<u32>) -> Option<impl Sized> {
+    thin::drain(block)
+}
+
+/// 7.8.4: o bloco `block` foi reescrito dentro da reescrita de outro (sem espera
+/// propria): entra na conta do quadro das reescritas.
+pub fn thin_note_rewrite(block: u32) {
+    if thin::on() {
+        thin::note_rewrite(block);
+    }
 }
 
 /// Held around a draw's reading of persistent table `i` (none unless list

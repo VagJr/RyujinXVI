@@ -346,13 +346,14 @@ pub(super) fn write_order() -> std::sync::MutexGuard<'static, ()> {
 // (#5707) exige e a ordem de decisao entre escritas que caem nos mesmos bytes; as
 // outras podem ir juntas. Cada escrita decidida (sob o lock do feed, na ordem de
 // decisao) recebe um numero e registra o seu intervalo; antes de copiar, espera so
-// as de numero menor que cruzam o seu intervalo. `LARP_HEAP_DIRECT_PARALLEL=0` volta
-// a ordem global.
+// as de numero menor que cruzam o seu intervalo. `LARP_HEAP_DIRECT_PARALLEL=1` liga.
 
-/// Se as escritas no lugar que nao se cruzam vao em paralelo.
+/// Se as escritas no lugar que nao se cruzam vao em paralelo. 7.8.4: so com
+/// `LARP_HEAP_DIRECT_PARALLEL=1` (desligado ate ser testado sozinho: a 7.8.3 teve
+/// texturas falhando e esta foi uma das mudancas dela).
 pub(super) fn parallel_writes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("LARP_HEAP_DIRECT_PARALLEL").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "nao")))
+    *ON.get_or_init(|| std::env::var("LARP_HEAP_DIRECT_PARALLEL").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "sim")))
 }
 
 struct InFlight {

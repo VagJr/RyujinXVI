@@ -453,9 +453,12 @@ impl Front {
         self.words.push(CLOSE);
         self.hand_over();
         let kind = old.kind;
+        let began = old.begin_tick.load(Relaxed);
         self.pieces.push(old);
         self.state_done.push(Arc::new(std::mem::take(&mut self.state_now)));
         let recording = Arc::new(Recording::new(kind));
+        // 7.8.4: a parte e da mesma lista: pode ter as tabelas que a lista pegou antes.
+        recording.begin_tick.store(began, Relaxed);
         self.recording = Some(recording);
         self.last_ref = 0;
         self.piece_chunks = 0;
@@ -1303,7 +1306,14 @@ pub(crate) struct Recording {
     /// Packed `(slot + 1) | (epoch << 8)` of the worker currently translating
     /// this recording (0 when none), for instant priority inheritance.
     owner: AtomicU64,
+    /// 7.8.4: o [`TICK`] de quando a lista comecou a ser gravada (as partes de uma
+    /// lista dividida levam o da primeira): a reescrita de um bloco so espera as
+    /// gravacoes comecadas antes do quadro dela ([`core_settle`]).
+    begin_tick: AtomicU64,
 }
+
+/// 7.8.4: relogio das gravacoes e das reescritas (so cresce).
+static TICK: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 struct Inner {
@@ -1410,6 +1420,7 @@ impl Recording {
             handed_words: AtomicU64::new(0),
             translated_words: AtomicU64::new(0),
             owner: AtomicU64::new(0),
+            begin_tick: AtomicU64::new(TICK.fetch_add(1, Relaxed)),
         }
     }
 
@@ -1972,17 +1983,25 @@ struct CoreState {
 }
 
 static CORE: Mutex<CoreState> = Mutex::new(CoreState { rewrites: 0, pending: Vec::new() });
+/// 7.8.4: prioridade para as gravacoes que a reescrita espera (`LARP_CORE_SETTLE_PRIORITY=1`).
+fn settle_priority() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_CORE_SETTLE_PRIORITY").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "sim")))
+}
+
 /// 7.8.3: avisado quando uma reescrita acaba ([`core_unsettle`]).
 static CORE_MOVED: Condvar = Condvar::new();
 /// 7.8.3: tempo que envios da title esperaram uma reescrita acabar (em vez do sincrono).
 static CORE_REWRITE_WAIT_US: AtomicU64 = AtomicU64::new(0);
 
 /// 7.8.3: quanto um envio espera uma reescrita acabar antes do caminho sincrono
-/// (`LARP_CORE_REWRITE_WAIT_US`, padrao 20000; 300 = como na 7.6-7.8.2).
+/// (`LARP_CORE_REWRITE_WAIT_US`). 7.8.4: padrao de volta a 300 (7.6-7.8.2). Esperar ate o
+/// fim da reescrita fazia a traducao dessas listas ler as tabelas ja reescritas, inclusive
+/// as que no caminho sincrono ela ainda leria como eram (provavel causa das texturas da 7.8.3).
 fn core_rewrite_wait_us() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("LARP_CORE_REWRITE_WAIT_US").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(20_000, |n| n.clamp(100, 200_000))
+        std::env::var("LARP_CORE_REWRITE_WAIT_US").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(300, |n| n.clamp(100, 200_000))
     })
 }
 static CORE_SUBMITS: AtomicU64 = AtomicU64::new(0);
@@ -2045,12 +2064,21 @@ pub(crate) fn core_begin(lists: &[This]) -> Result<Begun, Begun> {
 
 /// Antes de uma reescrita de tabela global: a partir daqui as submissoes vao
 /// pelo caminho sincrono, e as do nucleo ainda pendentes sao terminadas aqui.
-fn core_settle() {
+fn core_settle(block: Option<u32>) {
+    let cutoff = rewrite_cutoff(block);
     let snapshot = {
         let mut core = held(&CORE);
         core.rewrites += 1;
         core.pending.retain(|r| !r.done());
-        core.pending.clone()
+        match cutoff {
+            None => core.pending.clone(),
+            Some(t) => {
+                SETTLE_SAME_FRAME.fetch_add(1, Relaxed);
+                let older: Vec<_> = core.pending.iter().filter(|r| r.begin_tick.load(Relaxed) < t).cloned().collect();
+                SETTLE_SKIPPED.fetch_add((core.pending.len() - older.len()) as u64, Relaxed);
+                older
+            }
+        }
     };
     if snapshot.is_empty() {
         return;
@@ -2062,15 +2090,20 @@ fn core_settle() {
     // tradutoras ocupadas com listas mais novas cedem a vez a cada `worker_quantum()`
     // pedacos, e as livres sao acordadas. Antes a title esperava atras das listas do
     // quadro seguinte (2,5-2,9 s a cada 10 s em cena pesada no 7.8.2).
-    let _submission = Submission::begin();
-    for rec in &pending {
-        rec.required.store(true, Release);
-    }
-    let (first, wake) = promote_pending(&mut pending, &READY, largest_first());
-    wake_workers(wake);
-    if let Some(rec) = first {
-        rec.run_guarded();
-    }
+    // 7.8.4: so com `LARP_CORE_SETTLE_PRIORITY=1` (no log da 7.8.3, junto com outras
+    // mudancas, as esperas da reescrita pioraram; fica desligado ate ser medido sozinho).
+    let _submission = settle_priority().then(|| {
+        let guard = Submission::begin();
+        for rec in &pending {
+            rec.required.store(true, Release);
+        }
+        let (first, wake) = promote_pending(&mut pending, &READY, largest_first());
+        wake_workers(wake);
+        if let Some(rec) = first {
+            rec.run_guarded();
+        }
+        guard
+    });
     loop {
         pending.retain(|r| !r.done());
         if pending.is_empty() {
@@ -2121,9 +2154,11 @@ pub(crate) fn core_report() -> Option<String> {
     let wait_us = CORE_WAIT_US.swap(0, Relaxed);
     let spun = CORE_SPUN.swap(0, Relaxed);
     let spun_us = CORE_REWRITE_WAIT_US.swap(0, Relaxed);
+    let same = SETTLE_SAME_FRAME.swap(0, Relaxed);
+    let skipped = SETTLE_SKIPPED.swap(0, Relaxed);
     (submits + sync + settles > 0).then(|| {
         format!(
-            "nucleo: {submits} submissoes na thread de envio (esperaram traducao {:.1} ms la; {spun} esperaram uma reescrita acabar, {:.1} ms), {sync} sincronas (reescrita), {settles} reescritas esperaram {:.1} ms",
+            "nucleo: {submits} submissoes na thread de envio (esperaram traducao {:.1} ms la; {spun} esperaram uma reescrita acabar, {:.1} ms), {sync} sincronas (reescrita), {settles} reescritas esperaram {:.1} ms ({same} no mesmo quadro, {skipped} gravacoes do quadro sem precisar esperar)",
             wait_us as f64 / 1000.0,
             spun_us as f64 / 1000.0,
             settle_us as f64 / 1000.0
@@ -2339,8 +2374,60 @@ pub(crate) fn submit_finish(begun: Begun) -> Finished {
 /// takes tables' locks in the order it writes them. (Waiting first for
 /// everything handed over to be translated cost the title's threads ~119 ms a
 /// frame at a heavy spot.)
-pub(crate) fn drain() -> Option<Rewriting> {
-    on().then(Rewriting::begin)
+pub(crate) fn drain(block: Option<u32>) -> Option<Rewriting> {
+    on().then(|| Rewriting::begin(block))
+}
+
+// ---------------------------------------------------------------------------
+// 7.8.4: a reescrita de uma tabela global espera so o que pode ter visto a tabela.
+//
+// Um bloco global e reescrito no primeiro bind dele em cada quadro do jogo (o byte do
+// bloco, `GlobalTables`); antes disso, nesse quadro, nenhuma lista pode ter a tabela
+// dele. Entao, no mesmo quadro, a reescrita de um bloco so precisa esperar as gravacoes
+// comecadas ANTES da primeira reescrita do quadro (as do quadro anterior, que podem ter
+// a tabela de antes); as comecadas depois nao tem como ter pego este bloco ainda. Um
+// quadro novo e reconhecido quando um bloco ja reescrito volta a ser reescrito: ai a
+// espera e por tudo, como antes. Na 7.8.2/7.8.3 cada reescrita esperava todas as
+// gravacoes pendentes, inclusive as do proprio quadro (0,3-4 s a cada 10 s).
+// `LARP_CORE_FRAME_SETTLE=0` volta a esperar tudo sempre.
+
+struct FrameRewrites {
+    /// Blocos (ate 128) ja reescritos neste quadro do jogo.
+    done: u128,
+    /// O [`TICK`] da primeira reescrita deste quadro.
+    first_tick: u64,
+}
+
+static FRAME_REWRITES: Mutex<FrameRewrites> = Mutex::new(FrameRewrites { done: 0, first_tick: 0 });
+/// Reescritas no mesmo quadro (espera parcial), gravacoes que elas nao precisaram esperar.
+static SETTLE_SAME_FRAME: AtomicU64 = AtomicU64::new(0);
+static SETTLE_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+fn frame_settle() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_CORE_FRAME_SETTLE").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "nao")))
+}
+
+/// O bloco `block` vai ser reescrito: `None` = esperar todas as gravacoes pendentes
+/// (quadro novo, ou sem como saber); `Some(t)` = so as comecadas antes de `t`.
+fn rewrite_cutoff(block: Option<u32>) -> Option<u64> {
+    let block = block.filter(|&b| b < 128 && frame_settle())?;
+    let bit = 1u128 << block;
+    let mut f = held(&FRAME_REWRITES);
+    if f.done & bit != 0 || f.first_tick == 0 {
+        // Quadro novo (ou o primeiro): espera tudo, e o quadro comeca aqui.
+        f.done = bit;
+        f.first_tick = TICK.fetch_add(1, Relaxed);
+        return None;
+    }
+    f.done |= bit;
+    Some(f.first_tick)
+}
+
+/// Um bloco reescrito sem a nossa espera (um bind dentro da reescrita de outro):
+/// so entra na conta do quadro.
+pub(crate) fn note_rewrite(block: u32) {
+    let _ = rewrite_cutoff(Some(block));
 }
 
 /// The title's persistent tables: 62 global blocks, two frame halves each. A
@@ -2383,9 +2470,10 @@ thread_local! {
 pub(crate) struct Rewriting(std::marker::PhantomData<*const ()>);
 
 impl Rewriting {
-    fn begin() -> Self {
-        // 7.0: nenhuma traducao do nucleo pendente durante a reescrita.
-        core_settle();
+    fn begin(block: Option<u32>) -> Self {
+        // 7.0: nenhuma traducao do nucleo pendente durante a reescrita. 7.8.4: das que
+        // podem ter a tabela do bloco ([`rewrite_cutoff`]).
+        core_settle(block);
         REWRITING.set(true);
         Rewriting(std::marker::PhantomData)
     }
