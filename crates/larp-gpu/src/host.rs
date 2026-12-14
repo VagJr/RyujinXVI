@@ -16073,6 +16073,16 @@ impl Meter {
                 making = crate::pipeline::making(),
             );
             crate::submitzones::report(frames);
+            // 7.9: o que se faz na hora em que a traducao pede (texturas) e o passe do heap.
+            if let Some(line) = crate::resource::made_line() {
+                tracing::info!("{line}");
+            }
+            if picked_ms >= 0.5 {
+                tracing::info!(
+                    "passe das vistas de buffer do heap (as outras tradutoras esperam por ele): {picked:.1} por quadro, \
+                     {picked_ms:.1} ms por quadro, {picked_views:.0} vistas olhadas (ultimo segundo)"
+                );
+            }
             if let Some(line) = close_pool_report() {
                 tracing::info!("{line}");
             }

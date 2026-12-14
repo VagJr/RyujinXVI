@@ -1309,6 +1309,7 @@ fn evented_from_creation(this: This, kind: Creation) {
         .unwrap_or_else(|e| e.into_inner())
         .range((address, [0; 14])..=(address, [u32::MAX; 14]))
         .map(|(_, &p)| p)
+        .filter(|&p| p != PLACED_MAKING)
         .collect();
     for p in placed {
         let p = p as This;
@@ -1530,6 +1531,16 @@ pub(crate) fn host_waits(this: This) -> bool {
         && r.host.made.get().is_none()
 }
 
+/// 7.9: conta uma copia de host feita e o tempo dela, ao sair.
+struct MadeTimer(std::time::Instant);
+
+impl Drop for MadeTimer {
+    fn drop(&mut self) {
+        MADE_STATS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        MADE_STATS[4].fetch_add(self.0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The host side of title texture `this`: made now if it is not there and
 /// `make` says so. `None` for buffers and for textures the host refuses.
 fn hosted(this: This, make: bool) -> Option<Made> {
@@ -1560,6 +1571,8 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     // layout (`crate::barriers`): the title's barriers of it start
     // there.
     let layout = crate::barriers::made_in(r.host.layout, r.desc.flags & 6 == 6);
+    // 7.9: medida (`made_line`).
+    let _timed = MadeTimer(std::time::Instant::now());
     // A title's object at an address may be a member of the alias
     // pool, placed in its heap (`crate::poolheap`).
     let at = match r.backing {
@@ -2955,6 +2968,7 @@ pub(crate) fn textures_at(address: u64) -> Vec<AtAddress> {
         .unwrap_or_else(|e| e.into_inner())
         .range((address, [0; 14])..=(address, [u32::MAX; 14]))
         .map(|(_, &r)| r)
+        .filter(|&p| p != PLACED_MAKING)
         .collect();
     let mut found: Vec<AtAddress> = placed.into_iter().map(|r| at(r as This, true)).collect();
     // Under the table's lock: a texture leaves it before it is freed.
@@ -3046,6 +3060,7 @@ pub(crate) fn describe_at(address: u64, viewed: Option<This>) -> String {
         .unwrap_or_else(|e| e.into_inner())
         .range((address, [0; 14])..=(address, [u32::MAX; 14]))
         .map(|(_, &p)| p)
+        .filter(|&p| p != PLACED_MAKING)
         .collect();
     for p in placed.into_iter().filter(|&p| Some(p as This) != viewed) {
         let _ = write!(out, "; for placed views {}", one(p as This));
@@ -3138,6 +3153,42 @@ pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<(windows::Win32::G
 /// and so is its host texture once made.
 static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// 7.9: marca de uma textura de [`PLACED_TEXTURES`] sendo feita (fora da trava).
+const PLACED_MAKING: usize = 0;
+/// 7.9: medicao das texturas feitas na hora em que a traducao as pede: (texturas
+/// colocadas novas, us fazendo; esperas por uma colocada sendo feita; copias de host
+/// de texturas feitas e us nelas).
+pub(crate) static MADE_STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// 7.9: a linha do log das texturas feitas na hora, desde a ultima (None sem nada).
+pub(crate) fn made_line() -> Option<String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let v = MADE_STATS.each_ref().map(|c| c.swap(0, Relaxed));
+    (v.iter().any(|&x| x != 0)).then(|| {
+        format!(
+            "texturas feitas na hora (5 s): {} colocadas novas ({:.1} ms), {} esperas por uma colocada sendo feita, \
+             {} copias de host feitas ({:.1} ms)",
+            v[0],
+            v[1] as f64 / 1000.0,
+            v[2],
+            v[3],
+            v[4] as f64 / 1000.0
+        )
+    })
+}
+/// 7.9: avisado quando uma textura marcada fica pronta (ou falha).
+static PLACED_MADE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// 7.9: avisa quem espera uma textura marcada, ao sair de `texture_at_table` (com a
+/// trava ainda presa: quem acorda pega a trava quando ela for solta logo depois).
+struct PlacedMadeTold;
+
+impl Drop for PlacedMadeTold {
+    fn drop(&mut self) {
+        PLACED_MADE.notify_all();
+    }
+}
 
 /// The placed textures asked for with filler words set, as asked
 /// (address and description), counted only in diagnostics builds.
@@ -3254,15 +3305,32 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
 /// Look up or create the placed resource under the shared table's lock.
 /// The description has already been canonicalized by [`placed_desc_key`].
 fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
+    let key = (address, *desc);
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&r) = map.get(&(address, *desc)) {
-        return Some(r as This);
+    // 7.9: a textura e feita FORA da trava da tabela (a marca `PLACED_MAKING` fica no
+    // lugar dela enquanto isso). Antes, cada textura nova era criada com a trava global
+    // presa, e todas as tradutoras que procuravam qualquer textura paravam atras dela:
+    // numa leva de texturas novas (carro chegando, virar a camera, entrar numa area,
+    // os primeiros minutos) a traducao ficava segundos atras e o jogo parava nas
+    // reescritas. Quem procura a mesma textura espera so por ela (`PLACED_MADE`).
+    loop {
+        match map.get(&key) {
+            Some(&r) if r != PLACED_MAKING => return Some(r as This),
+            Some(_) => {
+                MADE_STATS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                map = PLACED_MADE.wait(map).unwrap_or_else(|e| e.into_inner());
+            }
+            None => break,
+        }
     }
     // SAFETY: 56 bytes in the description's layout.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
     if d.dimension == BUFFER {
         return None;
     }
+    map.insert(key, PLACED_MAKING);
+    drop(map);
+    let making_started = std::time::Instant::now();
     let mut out = std::ptr::null();
     let made = create_at_address(
         std::ptr::null(),
@@ -3273,10 +3341,18 @@ fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
         &RESOURCE_IIDS[0],
         &mut out,
     );
-    if made != S_OK {
+    let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    if made != S_OK || out.is_null() {
+        map.remove(&key);
+        drop(map);
+        PLACED_MADE.notify_all();
         return None;
     }
-    map.insert((address, *desc), out as usize);
+    MADE_STATS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    MADE_STATS[1].fetch_add(making_started.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    // O resto como antes, com a trava presa: quem procura so ve a textura pronta.
+    map.insert(key, out as usize);
+    let _made_told = PlacedMadeTold;
     crate::texture::placed_in_host_written(address, desc);
     resource(out)
         .host

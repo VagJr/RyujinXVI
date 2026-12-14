@@ -2314,6 +2314,8 @@ pub fn written(address: usize, len: usize, event: Event) {
     if stop != 0 && !direct::in_use() && written_sharded(address, end, start, stop, event) {
         return;
     }
+    // 7.9: o tempo das threads do jogo aqui dentro (esperando a vez e copiando), medido.
+    let _title_time = direct::TitleTime::start();
     // Where the bytes not yet queued begin, and upload memory made for the
     // range there.
     let mut at = address;

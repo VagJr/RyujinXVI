@@ -423,6 +423,24 @@ impl Drop for Turn {
     }
 }
 
+/// 7.9: us que as threads do jogo passaram anunciando escritas no heap (com a vez e a copia).
+static TITLE_US: AtomicU64 = AtomicU64::new(0);
+
+/// 7.9: soma o tempo de um anuncio ao sair.
+pub(super) struct TitleTime(std::time::Instant);
+
+impl TitleTime {
+    pub(super) fn start() -> Self {
+        TitleTime(std::time::Instant::now())
+    }
+}
+
+impl Drop for TitleTime {
+    fn drop(&mut self) {
+        TITLE_US.fetch_add(self.0.elapsed().as_micros() as u64, Relaxed);
+    }
+}
+
 /// Escritas que esperaram outra sobreposta desde a ultima chamada.
 pub(super) fn take_order_waits() -> u64 {
     ORDER_WAITS.swap(0, Relaxed)
@@ -462,7 +480,8 @@ pub(super) fn line(frames: f64) {
         "the fed graphics heap written in place (LARP_HEAP_DIRECT=1) per frame: {:.0} ranges ({:.2} MB); \
          queued instead, a copy into the stripe still pending {:.1} ({:.3} MB), \
          the stripe seen by a submission in flight {:.1} ({:.3} MB); {:.2} % in place; \
-         escritas em paralelo {}, das que esperaram outra sobreposta {:.1}",
+         escritas em paralelo {}, das que esperaram outra sobreposta {:.1}; {:.2} ms por quadro das threads do jogo \
+         anunciando (esperando a vez e copiando)",
         c[0] as f64 / frames,
         c[1] as f64 / 1e6 / frames,
         c[2] as f64 / frames,
@@ -472,6 +491,7 @@ pub(super) fn line(frames: f64) {
         if all == 0 { 0.0 } else { 100.0 * c[0] as f64 / all as f64 },
         if parallel_writes() { "sim" } else { "nao" },
         take_order_waits() as f64 / frames,
+        TITLE_US.swap(0, Relaxed) as f64 / 1000.0 / frames,
     );
 }
 
