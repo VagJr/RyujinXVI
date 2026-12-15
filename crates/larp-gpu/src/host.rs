@@ -16108,6 +16108,9 @@ impl Meter {
             // 9.1.1: CPU por thread, por classe (a cada ~10 s).
             if let Some(line) = crate::cpuaudit::report() {
                 tracing::info!("{line}");
+                if let Some(w) = crate::frame::wait_report() {
+                    tracing::info!("{w}");
+                }
             }
             if picked_ms >= 0.5 {
                 tracing::info!(

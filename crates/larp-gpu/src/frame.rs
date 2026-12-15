@@ -367,6 +367,21 @@ pub(crate) extern "system" fn schedule(
     S_OK
 }
 
+/// 9.3.1: esperas de evento de quadro por tipo (origem, vblank, flip, outros) x (ok, tempo esgotado).
+static WAIT_SEEN: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+/// 9.3.1: a linha das esperas de quadro e do nucleo de ritmo (desde a ultima).
+pub(crate) fn wait_report() -> Option<String> {
+    let v: Vec<u64> = WAIT_SEEN.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+    (v.iter().sum::<u64>() > 0).then(|| {
+        format!(
+            "9.3.1 esperas de quadro do jogo: origem {} ok / {} tempo esgotado, vblank {}/{}, flip {}/{}, outras {}/{}; nucleo de ritmo {}",
+            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7],
+            if pace_mode().is_some() { "ligado" } else { "desligado" }
+        )
+    })
+}
+
 /// Frames begun so far (frame waits that ended).
 pub fn current() -> u64 {
     FRAME.load(Ordering::Relaxed)
@@ -459,7 +474,14 @@ pub(crate) extern "system" fn wait(
     }
     // 7.3 ritmo estavel (`LARP_STEADY_PACE`): o quadro seguinte so comeca no ritmo que a cena
     // aguenta (percentil 80 dos ultimos quadros), em vez de disparar quando um quadro leve sobra.
-    if origin && hr == S_OK {
+    {
+        let k = (kind as usize).min(3);
+        WAIT_SEEN[k * 2 + usize::from(hr != S_OK)].fetch_add(1, Ordering::Relaxed);
+    }
+    // 9.3.1: tambem quando o quadro comeca por tempo esgotado (o jogo atrasado em relacao ao limite
+    // de 60 dele, o caso de sempre aqui). Ate a 9.3 o ritmo so rodava em espera completa: no log
+    // da 9.3 ele nunca rodou uma vez.
+    if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {
         pace(entered);
     }
     // A frame begun on a time-out takes no tick: its flip still does.
