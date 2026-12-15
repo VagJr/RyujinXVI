@@ -2105,16 +2105,25 @@ pub(crate) fn core_begin(lists: &[This]) -> Result<Begun, Begun> {
 /// Antes de uma reescrita de tabela global: a partir daqui as submissoes vao
 /// pelo caminho sincrono, e as do nucleo ainda pendentes sao terminadas aqui.
 fn core_settle(block: Option<u32>) {
-    if table_settle() {
-        // 9.0: nada de espera aqui. Cada tabela persistente que a reescrita for
-        // escrever espera, antes da primeira escrita, so as gravacoes pendentes que
-        // a ligaram ([`settle_table`]). As envios novos continuam esperando a
-        // reescrita acabar (`core.rewrites`), como antes.
+    let cutoff = rewrite_cutoff(block);
+    // 9.0: nada de espera aqui. Cada tabela persistente que a reescrita for
+    // escrever espera, antes da primeira escrita, so as gravacoes pendentes que
+    // a ligaram ([`settle_table`]). Os envios novos continuam esperando a
+    // reescrita acabar (`core.rewrites`), como antes.
+    // 9.1: no modo `quadro` (o padrao do launcher) isso vale so para as reescritas
+    // do MESMO quadro; a primeira reescrita de cada quadro volta a esperar tudo
+    // (o freio de um quadro da 7.8.4: no log da 9.0, sem ele, o jogo corria na
+    // frente das tradutoras e o ritmo dos quadros piorou).
+    let by_table = match table_settle() {
+        TableSettle::Off => false,
+        TableSettle::All => true,
+        TableSettle::SameFrame => cutoff.is_some(),
+    };
+    if by_table {
         held(&CORE).rewrites += 1;
-        let _ = rewrite_cutoff(block);
+        TABLE_REWRITE.set(true);
         return;
     }
-    let cutoff = rewrite_cutoff(block);
     let snapshot = {
         let mut core = held(&CORE);
         core.rewrites += 1;
@@ -2204,16 +2213,39 @@ fn settle_wait(mut pending: Vec<Arc<Recording>>) {
 // novo enquanto as tradutoras terminam o anterior, como no console, onde a placa le as
 // listas sem ninguem traduzir. `LARP_TABLE_SETTLE=0` volta a espera da 7.8.4.
 
-fn table_settle() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_TABLE_SETTLE").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "nao"));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableSettle {
+    /// Como na 7.8.4/7.9 (o padrao sem a variavel).
+    Off,
+    /// 9.1: por tabela so nas reescritas do mesmo quadro (`LARP_TABLE_SETTLE=quadro`).
+    SameFrame,
+    /// 9.0: por tabela sempre (`LARP_TABLE_SETTLE=1`).
+    All,
+}
+
+fn table_settle() -> TableSettle {
+    static MODE: OnceLock<TableSettle> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = match std::env::var("LARP_TABLE_SETTLE").map(|v| v.trim().to_ascii_lowercase()) {
+            Ok(v) if matches!(v.as_str(), "1" | "sim" | "on" | "all" | "todas") => TableSettle::All,
+            Ok(v) if matches!(v.as_str(), "2" | "quadro" | "frame" | "mesmo_quadro") => TableSettle::SameFrame,
+            _ => TableSettle::Off,
+        };
         tracing::info!(
-            "9.0: reescrita de tabela global {}",
-            if on { "espera so as listas que ligaram a tabela (LARP_TABLE_SETTLE)" } else { "espera por quadro, como na 7.8.4" }
+            "9.1: reescrita de tabela global: {} (LARP_TABLE_SETTLE)",
+            match mode {
+                TableSettle::Off => "espera por quadro, como na 7.8.4/7.9",
+                TableSettle::SameFrame => "1a do quadro espera tudo (freio de um quadro); as outras so as listas que ligaram a tabela",
+                TableSettle::All => "sempre so as listas que ligaram a tabela (9.0)",
+            }
         );
-        on
+        mode
     })
+}
+
+thread_local! {
+    /// 9.1: esta reescrita espera por tabela ([`settle_table`] em [`table_writing`]).
+    static TABLE_REWRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Tabelas que a reescrita travou sem esperar nada; as que esperaram, quanto, e
@@ -2604,6 +2636,7 @@ impl Rewriting {
 impl Drop for Rewriting {
     fn drop(&mut self) {
         REWRITING.set(false);
+        TABLE_REWRITE.set(false);
         LOCKED.set(0);
         HELD.with_borrow_mut(Vec::clear);
         core_unsettle();
@@ -2628,7 +2661,7 @@ pub(crate) fn table_writing(i: u32) {
         return;
     }
     // 9.0: so as listas que ligaram esta tabela, antes de trava-la.
-    if table_settle() {
+    if TABLE_REWRITE.get() {
         settle_table(table);
     }
     HELD.with_borrow_mut(|held| {
