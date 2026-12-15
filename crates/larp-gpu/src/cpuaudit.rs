@@ -130,6 +130,9 @@ fn read_threads() -> Vec<Thread> {
                             name = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
                             LocalFree(p.cast());
                         }
+                        if name.starts_with("D3D Background Thread") {
+                            to_efficient(e.th32ThreadID);
+                        }
                         out.push(Thread { tid: e.th32ThreadID, cpu: t(k) + t(u), name });
                     }
                     CloseHandle(h);
@@ -142,10 +145,48 @@ fn read_threads() -> Vec<Thread> {
     out
 }
 
+/// 9.1.2: uma "D3D Background Thread" (o driver compilando shaders) vai para os
+/// nucleos E, uma vez por thread (`LARP_DRIVER_ON_E=0` deixa onde esta). Continua
+/// em prioridade normal: so sai dos nucleos P, onde disputava com o jogo e as
+/// tradutoras. (Baixar a prioridade dela travava quem esperava um pipeline.)
+#[cfg(windows)]
+fn to_efficient(tid: u32) {
+    static DONE: Mutex<Option<std::collections::HashSet<u32>>> = Mutex::new(None);
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| !std::env::var("LARP_DRIVER_ON_E").is_ok_and(|v| matches!(v.trim(), "0" | "nao" | "off"))) {
+        return;
+    }
+    let ids = crate::cores::efficient_ids();
+    if ids.is_empty() {
+        return;
+    }
+    let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    if !done.get_or_insert_with(Default::default).insert(tid) {
+        return;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetThreadSelectedCpuSets(thread: isize, ids: *const u32, count: u32) -> i32;
+    }
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenThread, THREAD_SET_LIMITED_INFORMATION};
+    // SAFETY: a thread of this process, opened and closed here; the system's own CPU set ids.
+    unsafe {
+        let h = OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, tid);
+        if !h.is_null() {
+            if SetThreadSelectedCpuSets(h as isize, ids.as_ptr(), ids.len() as u32) != 0 {
+                MOVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            CloseHandle(h);
+        }
+    }
+}
+static MOVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn line(prev: &Window, threads: &[Thread], secs: f64) -> String {
     let marked = MARKED.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     // Por classe: (soma em %, threads, a mais ocupada em %).
-    let mut sums: [(f64, usize, f64); 6] = [(0.0, 0, 0.0); 6];
+    let mut sums: [(f64, usize, f64); 7] = [(0.0, 0, 0.0); 7];
     let mut top: Vec<(f64, String)> = Vec::new();
     for t in threads {
         let before = prev.cpu.get(&t.tid).copied().unwrap_or(0);
@@ -162,6 +203,7 @@ fn line(prev: &Window, threads: &[Thread], secs: f64) -> String {
             _ if t.name.starts_with("larp-submit") || t.name.starts_with("larp-driver") => 3,
             Some(Class::Frame) => 3,
             _ if t.name.starts_with("larp") || t.name.starts_with("vodka") => 4,
+            _ if t.name.starts_with("D3D Background") => 6,
             _ => 5,
         };
         let s = &mut sums[i];
@@ -169,7 +211,7 @@ fn line(prev: &Window, threads: &[Thread], secs: f64) -> String {
         s.1 += 1;
         s.2 = s.2.max(pct);
         let label = if t.name.is_empty() {
-            format!("{}#{}", ["tradutora", "gravacao", "envio-jogo", "quadro", "emulador", "jogo"][i], t.tid)
+            format!("{}#{}", ["tradutora", "gravacao", "envio-jogo", "quadro", "emulador", "jogo", "driver"][i], t.tid)
         } else {
             t.name.clone()
         };
@@ -177,7 +219,15 @@ fn line(prev: &Window, threads: &[Thread], secs: f64) -> String {
     }
     top.sort_by(|a, b| b.0.total_cmp(&a.0));
     let total: f64 = sums.iter().map(|s| s.0).sum();
-    let names = ["tradutoras", "gravacao do jogo", "envio do jogo", "envio/quadro do emulador", "outras do emulador", "outras do jogo"];
+    let names = [
+        "tradutoras",
+        "gravacao do jogo",
+        "envio do jogo",
+        "envio/quadro do emulador",
+        "outras do emulador",
+        "outras do jogo",
+        "driver compilando shaders (D3D Background)",
+    ];
     let classes = sums
         .iter()
         .zip(names)
@@ -187,8 +237,9 @@ fn line(prev: &Window, threads: &[Thread], secs: f64) -> String {
         .join("; ");
     let busiest = top.iter().take(10).map(|(p, n)| format!("{n} {p:.0}%")).collect::<Vec<_>>().join(", ");
     format!(
-        "9.1.1 auditoria de CPU ({secs:.0} s): processadores logicos ocupados em media {:.2} de {}; {classes}. Mais ocupadas: {busiest}",
+        "9.1.2 auditoria de CPU ({secs:.0} s): processadores logicos ocupados em media {:.2} de {}; {classes}. Mais ocupadas: {busiest}. Threads do driver mandadas para os nucleos E ate agora: {}",
         total / 100.0,
-        std::thread::available_parallelism().map_or(0, |n| n.get())
+        std::thread::available_parallelism().map_or(0, |n| n.get()),
+        MOVED.load(std::sync::atomic::Ordering::Relaxed)
     )
 }

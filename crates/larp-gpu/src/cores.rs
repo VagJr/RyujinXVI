@@ -114,6 +114,11 @@ fn read() -> Option<Sets> {
     None
 }
 
+/// 9.1.2: os ids de CPU set dos nucleos E (vazio se os nucleos sao iguais ou o hibrido esta desligado).
+pub fn efficient_ids() -> &'static [u32] {
+    sets().map_or(&[], |s| s.efficient.as_slice())
+}
+
 /// The calling thread asks for the cores of `class`; with `above`, a step
 /// above normal priority too. Nothing where the cores are alike.
 pub fn prefer(class: Class, above: bool) {

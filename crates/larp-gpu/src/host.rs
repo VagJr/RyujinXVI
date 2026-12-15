@@ -2321,6 +2321,29 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             #[cfg(feature = "aftermath")]
             crate::aftermath::initialize(&device);
         }
+        // 9.1.2: a otimizacao de fundo do driver (recompilar shaders nas "D3D
+        // Background Thread"s) desligada por padrao (`LARP_DRIVER_BACKGROUND=1`
+        // deixa ligada). Na auditoria da 9.1.1 essas threads chegaram a 3-4
+        // processadores logicos de 16 em pleno jogo, com a CPU ja em 12-13 de 16.
+        // O jogo e preso na CPU: shader um pouco menos afinado na placa (que sobra)
+        // vale mais que processador livre para o jogo e as tradutoras.
+        if !std::env::var("LARP_DRIVER_BACKGROUND").is_ok_and(|v| matches!(v.trim(), "1" | "sim" | "on")) {
+            match device.cast::<ID3D12Device6>() {
+                Ok(d6) => {
+                    let r = d6.SetBackgroundProcessingMode(
+                        D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
+                        D3D12_MEASUREMENTS_ACTION_KEEP_ALL,
+                        None,
+                        None,
+                    );
+                    tracing::info!(
+                        ok = r.is_ok(),
+                        "9.1.2: otimizacao de fundo do driver (shaders recompilados nas D3D Background Threads) desligada"
+                    );
+                }
+                Err(_) => tracing::info!("9.1.2: o driver nao tem ID3D12Device6; otimizacao de fundo como esta"),
+            }
+        }
         // The runtime's background work (the driver compiling shaders again
         // on the "D3D Background Thread"s, for minutes after pipelines were
         // made or loaded) is left as it is: while those threads ran, the
