@@ -454,9 +454,11 @@ impl Front {
         self.hand_over();
         let kind = old.kind;
         let began = old.begin_tick.load(Relaxed);
+        let tables = old.tables.clone();
         self.pieces.push(old);
         self.state_done.push(Arc::new(std::mem::take(&mut self.state_now)));
-        let recording = Arc::new(Recording::new(kind));
+        // 9.0: a parte herda as ligacoes das anteriores: o mesmo conjunto de tabelas.
+        let recording = Arc::new(Recording::with_tables(kind, tables));
         // 7.8.4: a parte e da mesma lista: pode ter as tabelas que a lista pegou antes.
         recording.begin_tick.store(began, Relaxed);
         self.recording = Some(recording);
@@ -1310,6 +1312,38 @@ pub(crate) struct Recording {
     /// lista dividida levam o da primeira): a reescrita de um bloco so espera as
     /// gravacoes comecadas antes do quadro dela ([`core_settle`]).
     begin_tick: AtomicU64,
+    /// 9.0: as tabelas persistentes que a lista ligou ao ser gravada (a mesma
+    /// para todas as partes dela): a reescrita de uma tabela so espera as
+    /// gravacoes que a ligaram ([`settle_table`]).
+    tables: Arc<TableMask>,
+}
+
+/// 9.0: um conjunto das tabelas persistentes (como as travas: [`TABLES`], as de
+/// indice maior dividem o bit). Escrito pela thread que grava, lido por quem
+/// reescreve depois da submissao.
+#[derive(Default)]
+pub(crate) struct TableMask([AtomicU64; 2]);
+
+impl TableMask {
+    fn set(&self, table: usize) {
+        let t = table % TABLES;
+        let bit = 1u64 << (t % 64);
+        let word = &self.0[t / 64];
+        if word.load(Relaxed) & bit == 0 {
+            word.fetch_or(bit, Relaxed);
+        }
+    }
+
+    /// Sem como saber (as tabelas persistentes ainda nao lidas): todas.
+    fn all(&self) {
+        self.0[0].store(u64::MAX, Relaxed);
+        self.0[1].store(u64::MAX, Relaxed);
+    }
+
+    fn has(&self, table: usize) -> bool {
+        let t = table % TABLES;
+        self.0[t / 64].load(Relaxed) >> (t % 64) & 1 != 0
+    }
 }
 
 /// 7.8.4: relogio das gravacoes e das reescritas (so cresce).
@@ -1403,6 +1437,11 @@ impl Inner {
 
 impl Recording {
     fn new(kind: u32) -> Self {
+        Self::with_tables(kind, Arc::default())
+    }
+
+    /// 9.0: uma parte de lista dividida leva o conjunto de tabelas da lista.
+    fn with_tables(kind: u32, tables: Arc<TableMask>) -> Self {
         Recording {
             kind,
             inner: Mutex::new(Inner {
@@ -1421,6 +1460,7 @@ impl Recording {
             translated_words: AtomicU64::new(0),
             owner: AtomicU64::new(0),
             begin_tick: AtomicU64::new(TICK.fetch_add(1, Relaxed)),
+            tables,
         }
     }
 
@@ -2065,6 +2105,15 @@ pub(crate) fn core_begin(lists: &[This]) -> Result<Begun, Begun> {
 /// Antes de uma reescrita de tabela global: a partir daqui as submissoes vao
 /// pelo caminho sincrono, e as do nucleo ainda pendentes sao terminadas aqui.
 fn core_settle(block: Option<u32>) {
+    if table_settle() {
+        // 9.0: nada de espera aqui. Cada tabela persistente que a reescrita for
+        // escrever espera, antes da primeira escrita, so as gravacoes pendentes que
+        // a ligaram ([`settle_table`]). As envios novos continuam esperando a
+        // reescrita acabar (`core.rewrites`), como antes.
+        held(&CORE).rewrites += 1;
+        let _ = rewrite_cutoff(block);
+        return;
+    }
     let cutoff = rewrite_cutoff(block);
     let snapshot = {
         let mut core = held(&CORE);
@@ -2084,7 +2133,17 @@ fn core_settle(block: Option<u32>) {
         return;
     }
     let started = std::time::Instant::now();
-    let mut pending = snapshot;
+    settle_wait(snapshot);
+    let us = started.elapsed().as_micros() as u64;
+    CORE_SETTLE_US.fetch_add(us, Relaxed);
+    CORE_SETTLES.fetch_add(1, Relaxed);
+    // 7.8.3: a title esperou a traducao aqui: entra no thin_wait da linha de quadro lento.
+    crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, us);
+}
+
+/// Espera ate cada gravacao de `pending` estar traduzida: as que estao na fila
+/// sao traduzidas aqui mesmo, as outras sao esperadas.
+fn settle_wait(mut pending: Vec<Arc<Recording>>) {
     // 7.8.3: a reescrita espera so por estas gravacoes: elas passam na frente de tudo
     // (marcadas como exigidas, com um envio aberto, e levadas ao comeco da fila), as
     // tradutoras ocupadas com listas mais novas cedem a vez a cada `worker_quantum()`
@@ -2130,10 +2189,61 @@ fn core_settle(block: Option<u32>) {
             target.wait_for_change(inner, true, std::time::Duration::from_millis(1));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 9.0: a reescrita espera por TABELA, nao por quadro.
+//
+// Ate a 7.9 a primeira reescrita de cada quadro do jogo esperava TODAS as gravacoes
+// pendentes do quadro anterior (a title parada 0,5-3,8 s a cada 10 s em cena pesada),
+// embora os blocos globais tenham duas tabelas (uma por metade de quadro): as listas
+// do quadro anterior usam a outra. Agora cada lista guarda, ao ser gravada, as tabelas
+// persistentes que ligou ([`TableMask`]); antes da primeira escrita numa tabela, a
+// reescrita espera so as gravacoes pendentes que ligaram aquela tabela (na pratica as
+// de dois quadros atras, quase sempre ja traduzidas). A title segue gravando o quadro
+// novo enquanto as tradutoras terminam o anterior, como no console, onde a placa le as
+// listas sem ninguem traduzir. `LARP_TABLE_SETTLE=0` volta a espera da 7.8.4.
+
+fn table_settle() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_TABLE_SETTLE").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "nao"));
+        tracing::info!(
+            "9.0: reescrita de tabela global {}",
+            if on { "espera so as listas que ligaram a tabela (LARP_TABLE_SETTLE)" } else { "espera por quadro, como na 7.8.4" }
+        );
+        on
+    })
+}
+
+/// Tabelas que a reescrita travou sem esperar nada; as que esperaram, quanto, e
+/// quantas gravacoes.
+static TABLE_SETTLE_FREE: AtomicU64 = AtomicU64::new(0);
+static TABLE_SETTLE_WAITS: AtomicU64 = AtomicU64::new(0);
+static TABLE_SETTLE_US: AtomicU64 = AtomicU64::new(0);
+static TABLE_SETTLE_RECS: AtomicU64 = AtomicU64::new(0);
+
+/// Antes da primeira escrita na tabela `table` numa reescrita (e antes da trava
+/// dela): as gravacoes pendentes que a ligaram sao terminadas. As tabelas ja
+/// travadas nesta reescrita nao estao no conjunto de nenhuma delas (as que as
+/// ligaram foram esperadas antes delas, e nenhum envio novo entra no nucleo
+/// durante a reescrita), entao nenhuma traducao esperada aqui para nelas.
+fn settle_table(table: usize) {
+    let pending: Vec<Arc<Recording>> = {
+        let mut core = held(&CORE);
+        core.pending.retain(|r| !r.done());
+        core.pending.iter().filter(|r| r.tables.has(table)).cloned().collect()
+    };
+    if pending.is_empty() {
+        TABLE_SETTLE_FREE.fetch_add(1, Relaxed);
+        return;
+    }
+    let started = std::time::Instant::now();
+    TABLE_SETTLE_RECS.fetch_add(pending.len() as u64, Relaxed);
+    settle_wait(pending);
     let us = started.elapsed().as_micros() as u64;
-    CORE_SETTLE_US.fetch_add(us, Relaxed);
-    CORE_SETTLES.fetch_add(1, Relaxed);
-    // 7.8.3: a title esperou a traducao aqui: entra no thin_wait da linha de quadro lento.
+    TABLE_SETTLE_WAITS.fetch_add(1, Relaxed);
+    TABLE_SETTLE_US.fetch_add(us, Relaxed);
     crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, us);
 }
 
@@ -2156,9 +2266,21 @@ pub(crate) fn core_report() -> Option<String> {
     let spun_us = CORE_REWRITE_WAIT_US.swap(0, Relaxed);
     let same = SETTLE_SAME_FRAME.swap(0, Relaxed);
     let skipped = SETTLE_SKIPPED.swap(0, Relaxed);
-    (submits + sync + settles > 0).then(|| {
+    let t_free = TABLE_SETTLE_FREE.swap(0, Relaxed);
+    let t_waits = TABLE_SETTLE_WAITS.swap(0, Relaxed);
+    let t_us = TABLE_SETTLE_US.swap(0, Relaxed);
+    let t_recs = TABLE_SETTLE_RECS.swap(0, Relaxed);
+    let tables = if t_free + t_waits > 0 {
         format!(
-            "nucleo: {submits} submissoes na thread de envio (esperaram traducao {:.1} ms la; {spun} esperaram uma reescrita acabar, {:.1} ms), {sync} sincronas (reescrita), {settles} reescritas esperaram {:.1} ms ({same} no mesmo quadro, {skipped} gravacoes do quadro sem precisar esperar)",
+            "; 9.0 por tabela: {t_free} tabelas reescritas sem esperar, {t_waits} esperaram {:.1} ms ({t_recs} gravacoes)",
+            t_us as f64 / 1000.0
+        )
+    } else {
+        String::new()
+    };
+    (submits + sync + settles + t_free + t_waits > 0).then(|| {
+        format!(
+            "nucleo: {submits} submissoes na thread de envio (esperaram traducao {:.1} ms la; {spun} esperaram uma reescrita acabar, {:.1} ms), {sync} sincronas (reescrita), {settles} reescritas esperaram {:.1} ms ({same} no mesmo quadro, {skipped} gravacoes do quadro sem precisar esperar){tables}",
             wait_us as f64 / 1000.0,
             spun_us as f64 / 1000.0,
             settle_us as f64 / 1000.0
@@ -2505,6 +2627,10 @@ pub(crate) fn table_writing(i: u32) {
     if !REWRITING.get() || LOCKED.get() >> table & 1 != 0 {
         return;
     }
+    // 9.0: so as listas que ligaram esta tabela, antes de trava-la.
+    if table_settle() {
+        settle_table(table);
+    }
     HELD.with_borrow_mut(|held| {
         let shards = &LOCKS[table][..lanes()];
         // Grow before taking the first lane so allocation never stalls
@@ -2519,6 +2645,10 @@ pub(crate) fn table_writing(i: u32) {
 /// construction can proceed from those words after releasing this guard.
 pub(crate) fn reading(i: u32) -> Option<std::sync::RwLockReadGuard<'static, ()>> {
     if !on() {
+        return None;
+    }
+    // 9.0: esta thread reescreve a tabela (e a trava): ler dela aqui nao espera a si mesma.
+    if REWRITING.get() && LOCKED.get() >> (i as usize % TABLES) & 1 != 0 {
         return None;
     }
     let lane = SHARD.get().min(lanes() - 1);
@@ -2909,7 +3039,18 @@ extern "system" fn graphics_constants(this: This, slot: u32, count: u32, values:
 /// (`crate::tablefill::noted`, taken now: it is this thread's).
 fn bind_table(this: This, compute: bool, slot: u32, handle: u64) {
     let noted = crate::tablefill::noted(handle);
-    front(this).put(
+    let f = front(this);
+    // 9.0: uma tabela persistente ligada entra no conjunto da lista.
+    if noted.is_none()
+        && let Some(r) = &f.recording
+    {
+        match crate::tablefill::persistent_of(handle) {
+            Some(Some(i)) => r.tables.set(i as usize),
+            Some(None) => {}
+            None => r.tables.all(),
+        }
+    }
+    f.put(
         TABLE,
         &[u64::from(compute) | u64::from(noted.is_some()) << 1 | u64::from(slot) << 32, handle, noted.unwrap_or(0)],
     );

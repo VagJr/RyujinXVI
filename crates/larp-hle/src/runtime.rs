@@ -234,3 +234,75 @@ pub fn use_console_timers() {
         timeBeginPeriod(1);
     }
 }
+
+/// 9.0: memoria reservada do emulador (`LARP_RESERVE_MEMORY_GB`, 0 = nao). O console
+/// tem a memoria dele so para o jogo; no PC o Windows tira paginas de um processo
+/// (corte do conjunto de trabalho) quando outro pede memoria, e cada pagina tirada
+/// volta com uma falta de pagina no meio de um quadro (do disco: milissegundos). Aqui
+/// o processo pede um minimo RIGIDO de memoria fisica: ate esse tamanho o Windows nao
+/// tira nada dele, mesmo com o navegador ou outro programa pedindo memoria. Limitado
+/// a metade da RAM e ao que esta livre menos 2 GB; se o Windows recusar, tenta menos.
+pub fn reserve_memory() {
+    use windows_sys::Win32::System::Memory::{
+        GetProcessWorkingSetSizeEx, QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MIN_ENABLE,
+        SetProcessWorkingSetSizeEx,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    const GB: u64 = 1 << 30;
+    let Some(gb) = std::env::var("LARP_RESERVE_MEMORY_GB").ok().and_then(|v| v.trim().replace(',', ".").parse::<f64>().ok())
+    else {
+        return;
+    };
+    if !(gb > 0.0) {
+        return;
+    }
+    // SAFETY: a zeroed MEMORYSTATUSEX with its length set, as the call asks.
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a valid MEMORYSTATUSEX.
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+        tracing::warn!("9.0: memoria reservada: o Windows nao disse quanta memoria ha; nada reservado");
+        return;
+    }
+    let asked = (gb * GB as f64) as u64;
+    let mut want = asked.min(status.ullTotalPhys / 2).min(status.ullAvailPhys.saturating_sub(2 * GB));
+    let floor = GB / 2;
+    if want < floor {
+        tracing::warn!(
+            livre_gb = status.ullAvailPhys as f64 / GB as f64,
+            "9.0: memoria reservada: pouca memoria livre agora; nada reservado"
+        );
+        return;
+    }
+    while want >= floor {
+        // SAFETY: the calling process's pseudo-handle and plain sizes.
+        let ok = unsafe {
+            SetProcessWorkingSetSizeEx(
+                GetCurrentProcess(),
+                want as usize,
+                (want + 2 * GB) as usize,
+                QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE,
+            )
+        };
+        if ok != 0 {
+            let (mut min, mut max, mut flags) = (0usize, 0usize, 0u32);
+            // SAFETY: out pointers to locals.
+            unsafe { GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mut min, &mut max, &mut flags) };
+            tracing::info!(
+                "9.0: memoria reservada do emulador: {:.1} GB de RAM ficam com o jogo (o Windows nao tira paginas abaixo \
+                 disso; pedido {:.1} GB, RAM {:.1} GB, livre {:.1} GB; minimo agora {:.1} GB, flags {flags:#x})",
+                want as f64 / GB as f64,
+                gb,
+                status.ullTotalPhys as f64 / GB as f64,
+                status.ullAvailPhys as f64 / GB as f64,
+                min as f64 / GB as f64
+            );
+            return;
+        }
+        let error = std::io::Error::last_os_error();
+        tracing::debug!("9.0: memoria reservada: {:.1} GB recusados ({error}); tentando menos", want as f64 / GB as f64);
+        want = want / 4 * 3;
+    }
+    tracing::warn!("9.0: memoria reservada: o Windows recusou todos os tamanhos; nada reservado");
+}

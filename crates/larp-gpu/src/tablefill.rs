@@ -360,6 +360,17 @@ fn persistent() -> Option<&'static Persistent> {
     Some(p)
 }
 
+/// 9.0: a tabela persistente que comeca em `table`, para a lista que a liga ser
+/// gravada (`crate::list::thin`): `Some(None)` = nenhuma; `None` = as tabelas do
+/// jogo ainda nao foram lidas (sem como saber).
+pub(crate) fn persistent_of(table: u64) -> Option<Option<u32>> {
+    let p = persistent()?;
+    if table < p.low || table >= p.high {
+        return Some(None);
+    }
+    Some(p.at(table))
+}
+
 /// The count of writes into persistent table `i` so far.
 pub(crate) fn writes(i: u32) -> u64 {
     PERSISTENT.get().and_then(|p| p.writes.get(i as usize)).map_or(0, |w| w.load(Relaxed))
