@@ -1932,11 +1932,12 @@ impl SlotTable {
 }
 
 /// Max capacity kept per vector inside a [`Built`] across list resets.
-const BUILT_KEEP_BYTES: usize = 4 << 10;
+// 10.1: 4 KB -> 64 KB, 16 -> 64 caixas, 256 KB -> 4 MB (memoria em vez de refazer a cada lista).
+const BUILT_KEEP_BYTES: usize = 64 << 10;
 /// Max recycled boxes kept per idle [`State`].
-const BUILT_POOL_MOST: usize = 16;
+const BUILT_POOL_MOST: usize = 64;
 /// Max aggregate heap bytes retained across all pooled [`Built`] boxes in one [`State`].
-const BUILT_POOL_BUDGET_BYTES: usize = 256 << 10;
+const BUILT_POOL_BUDGET_BYTES: usize = 4 << 20;
 
 fn vec_retained_bytes<T>(v: &Vec<T>) -> usize {
     v.capacity().saturating_mul(std::mem::size_of::<T>())
@@ -3733,6 +3734,7 @@ fn trace_graphics_bind(
 
 impl State {
     pub(crate) fn reset(&mut self, pipeline: This) {
+        let _z = larp_tracy::zone!("10.1 estado: limpa no reset da lista");
         self.clear();
         self.pipeline = pipeline as usize;
     }

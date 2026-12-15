@@ -64,9 +64,15 @@ unsafe extern "C" {
 #[cfg(windows)]
 fn tune_allocator() {
     // SAFETY: writes mimalloc's option table for valid v3 option ids only.
+    // 10.1: modo "ram" (padrao; LARP_MEM_MODE=leve volta ao de antes). O ajuste de antes era de PC
+    // fraco: devolver memoria livre ao Windows em 200 ms e so comprometer pagina quando usada. Cada
+    // pagina devolvida volta depois com falta de pagina (zerada pelo Windows) no meio da traducao.
+    // Com 24 GB: memoria livre fica com o processo por 10 s e as paginas sao comprometidas de uma vez.
+    let leve = std::env::var("LARP_MEM_MODE").is_ok_and(|v| v.trim() == "leve");
+    // SAFETY: as above.
     unsafe {
-        mi_option_set_default(MI_OPTION_PURGE_DELAY, 200);
-        mi_option_set_default(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
+        mi_option_set_default(MI_OPTION_PURGE_DELAY, if leve { 200 } else { 10_000 });
+        mi_option_set_default(MI_OPTION_PAGE_COMMIT_ON_DEMAND, if leve { 1 } else { 0 });
     }
 }
 

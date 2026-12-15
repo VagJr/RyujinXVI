@@ -4917,6 +4917,20 @@ impl Deferred {
 /// measured: how large lists' containers grow.
 pub(crate) const KEEP_BYTES: usize = 256 << 10;
 
+/// 10.1: quanto cada colecao do estado de uma lista guarda de capacidade entre resets
+/// (`LARP_KEEP_KB`, padrao 4096 = 4 MB; 256 = como antes). No Tracy o reset de lista custou
+/// ~170 us por lista nas tradutoras (~216 por quadro): uma colecao que passava de 256 KB era
+/// jogada fora a cada reset e crescia de novo (alocar, rehash, falta de pagina) na lista seguinte.
+/// Com 24 GB de RAM, guardar e mais barato que refazer.
+pub(crate) fn keep_bytes() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let kb = std::env::var("LARP_KEEP_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(4096).clamp(64, 65536);
+        tracing::info!(kb, "10.1: capacidade guardada por colecao do estado de lista entre resets (LARP_KEEP_KB)");
+        kb << 10
+    })
+}
+
 /// The per-list maps' and sets' hasher: their keys are pointers,
 /// addresses and small numbers the layer makes, each mixed once
 /// (`crate::descriptor::stage::KeyHasher`) in place of SipHash.
@@ -4932,7 +4946,7 @@ pub(crate) trait Reuse {
 
 impl<T> Reuse for Vec<T> {
     fn reuse(&mut self) {
-        if self.capacity().saturating_mul(std::mem::size_of::<T>()) > KEEP_BYTES {
+        if self.capacity().saturating_mul(std::mem::size_of::<T>()) > keep_bytes() {
             *self = Vec::new();
         } else {
             self.clear();
@@ -4942,7 +4956,7 @@ impl<T> Reuse for Vec<T> {
 
 impl<K, V, S: Default> Reuse for std::collections::HashMap<K, V, S> {
     fn reuse(&mut self) {
-        if self.capacity().saturating_mul(std::mem::size_of::<(K, V)>()) > KEEP_BYTES {
+        if self.capacity().saturating_mul(std::mem::size_of::<(K, V)>()) > keep_bytes() {
             *self = Self::default();
         } else {
             self.clear();
@@ -4952,7 +4966,7 @@ impl<K, V, S: Default> Reuse for std::collections::HashMap<K, V, S> {
 
 impl<K, S: Default> Reuse for std::collections::HashSet<K, S> {
     fn reuse(&mut self) {
-        if self.capacity().saturating_mul(std::mem::size_of::<K>()) > KEEP_BYTES {
+        if self.capacity().saturating_mul(std::mem::size_of::<K>()) > keep_bytes() {
             *self = Self::default();
         } else {
             self.clear();
