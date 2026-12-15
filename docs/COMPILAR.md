@@ -16,7 +16,7 @@
 ## Compilar
 
 ```bat
-git clone https://github.com/SEU_USUARIO/RyujinXVI.git C:\RyujinXVI-fonte
+git clone https://github.com/VagJr/RyujinXVI.git C:\RyujinXVI-fonte
 cd C:\RyujinXVI-fonte
 ferramentas\preparar-ambiente.cmd
 ferramentas\compilar.cmd
@@ -55,7 +55,7 @@ A aba **RyujinXVI → Compilar do código-fonte (PGO)** do launcher roda esses s
 1. Crie um repositório **vazio** no GitHub (github.com/new, sem README).
 2. Rode `PUBLICAR-NO-GITHUB.cmd` na raiz. Na primeira vez ele pergunta o endereço do repositório e grava em `repositorio.txt`.
 3. O script:
-   - troca `SEU_USUARIO/RyujinXVI` pelo seu repositório no README e nos documentos;
+   - troca `VagJr/RyujinXVI` pelo seu repositório no README e nos documentos;
    - faz o commit e o push do ramo `main` (o Git abre o login do GitHub no navegador na primeira vez);
    - compila a versão (com PGO se houver anotações em `saida\pgo-dados`) com o endereço do repositório gravado no launcher;
    - monta `RyujinXVI-win64.zip` + `SHA256SUMS.txt`, cria a tag `vX.Y.Z`;

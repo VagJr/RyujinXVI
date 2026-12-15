@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://discord.gg/z4JXVuchn3"><img alt="Discord" src="https://img.shields.io/badge/Discord-comunidade%20RyujinXVI-2fd6a3?style=for-the-badge"></a>
-  <a href="https://github.com/SEU_USUARIO/RyujinXVI/releases/latest"><img alt="Versão" src="https://img.shields.io/github/v/release/SEU_USUARIO/RyujinXVI?style=for-the-badge&color=f0b941&label=vers%C3%A3o"></a>
+  <a href="https://github.com/VagJr/RyujinXVI/releases/latest"><img alt="Versão" src="https://img.shields.io/github/v/release/VagJr/RyujinXVI?style=for-the-badge&color=f0b941&label=vers%C3%A3o"></a>
   <a href="LICENSE"><img alt="Licença GPL-3.0" src="https://img.shields.io/badge/licen%C3%A7a-GPL--3.0-334f4b?style=for-the-badge"></a>
 </p>
 
@@ -78,7 +78,7 @@ NVIDIA RTX é a configuração testada do motor VODKA. AMD Radeon RDNA 2 ou mais
 
 ## Instalação em 5 minutos
 
-1. **Baixe** `RyujinXVI-win64.zip` e `SHA256SUMS.txt` da [última versão](https://github.com/SEU_USUARIO/RyujinXVI/releases/latest). Confira o hash no PowerShell: `Get-FileHash -Algorithm SHA256 .\RyujinXVI-win64.zip` deve dar o número do `SHA256SUMS.txt`.
+1. **Baixe** `RyujinXVI-win64.zip` e `SHA256SUMS.txt` da [última versão](https://github.com/VagJr/RyujinXVI/releases/latest). Confira o hash no PowerShell: `Get-FileHash -Algorithm SHA256 .\RyujinXVI-win64.zip` deve dar o número do `SHA256SUMS.txt`.
 2. **Extraia** numa pasta própria e gravável, fora da pasta do jogo (ex.: `C:\RyujinXVI`). A instalação é portátil: configurações, opções e logs ficam nessa pasta.
 3. **Abra o `RyujinXVI.exe`**. Na primeira abertura escolha a **pasta do jogo** ou o próprio **`game_scarlett_master.exe`** (aba **RyujinXVI → Jogo → Escolher o executável do jogo**, ou **Configurações → Pastas**).
 4. Em **Sistema → Runtimes**, instale os recomendados para a sua placa (Agility SDK do Direct3D 12, DLSS/Streamline na NVIDIA, FSR, SDL3). O launcher baixa dos fabricantes e confere o SHA-256.
@@ -242,7 +242,7 @@ A aba **RyujinXVI → Compilar do código-fonte (PGO)** do launcher roda esses m
 | Fps pior depois de mexer em muita coisa | **RyujinXVI → Opções do núcleo → Padrão + perfil deste PC**. |
 | O launcher não acha atualização | A versão precisa ter sido publicada com `PUBLICAR-NO-GITHUB.cmd` (o endereço do repositório vai gravado nela). |
 
-Ajuda rápida: [Discord do RyujinXVI](https://discord.gg/z4JXVuchn3). Bugs: [issues](https://github.com/SEU_USUARIO/RyujinXVI/issues) com o formulário (pede o log e o perfil).
+Ajuda rápida: [Discord do RyujinXVI](https://discord.gg/z4JXVuchn3). Bugs: [issues](https://github.com/VagJr/RyujinXVI/issues) com o formulário (pede o log e o perfil).
 
 ## Créditos e licença
 

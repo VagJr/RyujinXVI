@@ -2,7 +2,7 @@
 
 ## 1. Instalar e jogar pela primeira vez
 
-1. Baixe `RyujinXVI-win64.zip` e `SHA256SUMS.txt` da [última versão](https://github.com/SEU_USUARIO/RyujinXVI/releases/latest).
+1. Baixe `RyujinXVI-win64.zip` e `SHA256SUMS.txt` da [última versão](https://github.com/VagJr/RyujinXVI/releases/latest).
 2. No PowerShell, na pasta do download: `Get-FileHash -Algorithm SHA256 .\RyujinXVI-win64.zip`. O número tem que ser o mesmo do `SHA256SUMS.txt`.
 3. Extraia numa pasta só dele, gravável e fora da pasta do jogo: `C:\RyujinXVI`. Não extraia só os `.exe`: a pasta `shader-replace` é obrigatória.
 4. Abra `RyujinXVI.exe`. Se o Windows SmartScreen avisar (o programa não é assinado), clique em *Mais informações → Executar assim mesmo* — confira antes o SHA-256.

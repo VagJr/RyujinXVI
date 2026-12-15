@@ -26,12 +26,20 @@ function Get-VersaoRyujinXVI {
     $Matches[1]
 }
 
+# Git sem erro fatal: no Windows PowerShell 5.1 qualquer texto do git no stderr (ex.: "No such remote")
+# vira erro com ErrorActionPreference = Stop, mesmo com 2>$null.
+function Invoke-GitQuieto {
+    $antes = $ErrorActionPreference
+    $ErrorActionPreference = 'SilentlyContinue'
+    try { & git -C $Script:Repo @args 2>$null } catch { } finally { $ErrorActionPreference = $antes }
+}
+
 # A identidade da compilacao gravada no vodka.exe e no RyujinXVI.exe: <commit12>-<yyyyMMddHHmmss>.
 # O atualizador do launcher confere que os dois tem a mesma.
 function New-BuildId {
     $commit = ''
     if (Get-Command git -ErrorAction SilentlyContinue) {
-        $commit = (& git -C $Script:Repo rev-parse HEAD 2>$null | Out-String).Trim()
+        $commit = (Invoke-GitQuieto rev-parse HEAD | Out-String).Trim()
     }
     if ($commit -notmatch '^[0-9a-f]{40}$') { $commit = '0' * 40 }
     $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
@@ -45,7 +53,7 @@ function Get-RepositorioGitHub([string]$Dado) {
         if (Test-Path -LiteralPath $arquivo) { $texto = (Get-Content -LiteralPath $arquivo -TotalCount 1).Trim() }
     }
     if (-not $texto -and (Get-Command git -ErrorAction SilentlyContinue)) {
-        $texto = (& git -C $Script:Repo remote get-url origin 2>$null | Out-String).Trim()
+        $texto = (Invoke-GitQuieto remote get-url origin | Out-String).Trim()
     }
     if ($texto -match 'github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?/?$') { return "$($Matches[1])/$($Matches[2])" }
     if ($texto -match '^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$') { return $texto }

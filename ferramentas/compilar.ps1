@@ -38,7 +38,7 @@ if ($dono) { $env:RXVI_REPO = $dono } else { Remove-Item Env:RXVI_REPO -ErrorAct
 $shaders = Join-Path $repo 'target\shader-replace'
 if ($Modo -ne 'launcher') {
     if ($ShadersDe) {
-        if (-not (Test-Path -LiteralPath (Join-Path $ShadersDe '*.dxil'))) { throw "$ShadersDe nao tem arquivos .dxil (escolha a pasta shader-replace)" }
+        if (-not @(Get-ChildItem -LiteralPath $ShadersDe -Filter *.dxil -File -ErrorAction SilentlyContinue).Count) { throw "$ShadersDe nao tem arquivos .dxil (escolha a pasta shader-replace)" }
         Write-Passo "Shaders prontos de $ShadersDe"
         if (Test-Path -LiteralPath $shaders) { Remove-Item -LiteralPath $shaders -Recurse -Force }
         New-Item -ItemType Directory -Force (Split-Path -Parent $shaders) | Out-Null
@@ -46,7 +46,7 @@ if ($Modo -ne 'launcher') {
         # Mais novos que as fontes: a compilacao nao chama o DXC.
         $agora = Get-Date
         Get-ChildItem -LiteralPath $shaders -Recurse -File | ForEach-Object { $_.LastWriteTime = $agora }
-    } elseif (-not (Test-Path -LiteralPath (Join-Path $shaders '*.dxil'))) {
+    } elseif (-not @(Get-ChildItem -LiteralPath $shaders -Filter *.dxil -File -ErrorAction SilentlyContinue).Count) {
         $dxc = Find-Dxc
         if (-not $dxc) {
             throw 'Sem shaders prontos e sem DXC. Use -ShadersDe <pasta shader-replace do release oficial do VODKA 0.7.3> ou instale o Windows SDK (site da Microsoft).'
