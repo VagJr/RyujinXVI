@@ -12445,6 +12445,54 @@ impl Drop for HostList {
     }
 }
 
+/// 10.0: resets de lista do jogo: total, quantos fecharam a lista pendente na thread do jogo,
+/// us nesse fechamento, us limpando e reabrindo no driver.
+static RESET_STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// 10.0: a linha dos resets de lista (desde a ultima).
+pub(crate) fn reset_report() -> Option<String> {
+    let v: Vec<u64> = RESET_STATS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+    (v[0] > 0).then(|| {
+        format!(
+            "10.0 reset de lista pelo jogo: {} resets; {} acharam a lista ainda por fechar e o jogo fechou ({:.1} ms); limpar e reabrir no driver {:.1} ms ({:.0} us cada)",
+            v[0],
+            v[1],
+            v[2] as f64 / 1000.0,
+            v[3] as f64 / 1000.0,
+            v[3] as f64 / v[0] as f64
+        )
+    })
+}
+
+/// 10.0: memoria das copias de uma lista resetada, liberada fora da thread do jogo.
+pub(crate) fn drop_later(uploads: Vec<Vec<u8>>) {
+    use std::sync::mpsc::{Sender, channel};
+    static TX: std::sync::Mutex<Option<Sender<Vec<Vec<u8>>>>> = std::sync::Mutex::new(None);
+    let mut tx = TX.lock().unwrap_or_else(|e| e.into_inner());
+    if tx.is_none() {
+        let (s, r) = channel::<Vec<Vec<u8>>>();
+        if std::thread::Builder::new()
+            .name("larp-reaper".into())
+            .spawn(move || {
+                while let Ok(v) = r.recv() {
+                    drop(v);
+                }
+            })
+            .is_ok()
+        {
+            *tx = Some(s);
+        }
+    }
+    match tx.as_ref() {
+        Some(s) => {
+            if let Err(e) = s.send(uploads) {
+                drop(e.0);
+            }
+        }
+        None => drop(uploads),
+    }
+}
+
 impl HostList {
     /// The timestamp heap and its read-back buffer (diagnostics, timing on).
     #[cfg(feature = "diagnostics")]
@@ -12641,9 +12689,19 @@ impl HostList {
     pub(crate) fn reset(&self) {
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
-        self.finish_pending_close();
+        if self.pending_close() {
+            let _z = larp_tracy::zone!("10.0 reset: o jogo fecha a lista pendente");
+            let t = std::time::Instant::now();
+            self.finish_pending_close();
+            RESET_STATS[1].fetch_add(1, Ordering::Relaxed);
+            RESET_STATS[2].fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+        RESET_STATS[0].fetch_add(1, Ordering::Relaxed);
+        let _z = larp_tracy::zone!("10.0 reset: limpa e reabre a lista no driver");
+        let t = std::time::Instant::now();
         self.clear();
         self.open();
+        RESET_STATS[3].fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);
     }
@@ -16108,6 +16166,9 @@ impl Meter {
             // 9.1.1: CPU por thread, por classe (a cada ~10 s).
             if let Some(line) = crate::cpuaudit::report() {
                 tracing::info!("{line}");
+                if let Some(r) = reset_report() {
+                    tracing::info!("{r}");
+                }
                 if let Some(w) = crate::frame::wait_report() {
                     tracing::info!("{w}");
                 }

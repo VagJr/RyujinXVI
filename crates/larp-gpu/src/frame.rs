@@ -146,7 +146,9 @@ fn pace_mode() -> Option<u64> {
         let raw = std::env::var("LARP_STEADY_PACE").unwrap_or_default();
         let mode = match raw.trim() {
             "" | "0" | "off" | "nao" => None,
-            "auto" | "sim" | "1" => Some(0),
+            "firme" | "auto85" => Some(0),
+            // 10.0: o padrao "auto" virou o modo suave (so corta o pico de um quadro rapido demais).
+            "auto" | "sim" | "1" | "suave" => Some(1),
             n => n.parse::<u64>().ok().filter(|f| (10..=120).contains(f)).map(|f| 1_000_000 / f),
         };
         if let Some(m) = mode {
@@ -186,6 +188,12 @@ fn pace_floor_us() -> f64 {
     *N.get_or_init(|| 1e6 / env_u64("LARP_STEADY_MIN_FPS", 15, 5, 120) as f64)
 }
 
+/// 10.0: no modo suave, a fracao da mediana abaixo da qual um quadro e segurado (`LARP_STEADY_FLOOR_PCT`, 92).
+fn suave_floor() -> f64 {
+    static N: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *N.get_or_init(|| env_u64("LARP_STEADY_FLOOR_PCT", 92, 50, 100) as f64 / 100.0)
+}
+
 fn pace(entered: Instant) {
     let Some(mode) = pace_mode() else {
         return;
@@ -204,7 +212,15 @@ fn pace(entered: Instant) {
         if p.work_us.len() > pace_window() {
             p.work_us.pop_front();
         }
-        let want = if mode != 0 {
+        let suave = mode == 1;
+        let want = if suave {
+            // 10.0 SUAVE: nao segura a cena no quadro lento (o modo firme segurava 38 ms por quadro na
+            // medicao do Tracy). So impede um quadro de sair muito mais rapido que a mediana recente
+            // (92%): corta o pico que sobe e depois cai, sem baixar a media.
+            let mut sorted: Vec<u32> = p.work_us.iter().copied().collect();
+            sorted.sort_unstable();
+            sorted.get(sorted.len() / 2).copied().unwrap_or(work) as f64 * suave_floor()
+        } else if mode != 0 {
             mode as f64
         } else {
             let mut sorted: Vec<u32> = p.work_us.iter().copied().collect();
@@ -215,7 +231,7 @@ fn pace(entered: Instant) {
         let want = want.max(asked_us.max(pace_ceiling_us())).min(pace_floor_us().max(asked_us));
         // 9.3: sobe rapido (meio caminho por quadro) quando a cena pesa, desce bem devagar
         // (~2 s) e so quando o passo novo e 5% mais rapido: sem gangorra entre dois passos.
-        p.target_us = if p.target_us <= 0.0 {
+        p.target_us = if p.target_us <= 0.0 || suave {
             want
         } else if want > p.target_us {
             p.target_us + (want - p.target_us) * 0.5

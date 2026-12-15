@@ -971,7 +971,13 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     // Every submission of the list has run (submissions are waited for).
     // SAFETY: the title passes one of our lists.
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
-    uploads.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    {
+        // 10.0: as copias da gravacao anterior sao liberadas numa thread propria, nao na do jogo.
+        let old = std::mem::take(&mut *uploads.lock().unwrap_or_else(|e| e.into_inner()));
+        if !old.is_empty() {
+            crate::host::drop_later(old);
+        }
+    }
     // The parts of a recording that was cut and never submitted go with it
     // (a submission takes the parts it runs).
     {
