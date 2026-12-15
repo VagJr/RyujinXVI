@@ -124,6 +124,8 @@ struct Pacer {
     frames: u64,
     over: u64,
     report: Option<Instant>,
+    /// 9.3: intervalos reais entre comecos de quadro na janela (us), para a medicao.
+    seen_us: Vec<u32>,
 }
 
 static PACER: Mutex<Pacer> = Mutex::new(Pacer {
@@ -134,6 +136,7 @@ static PACER: Mutex<Pacer> = Mutex::new(Pacer {
     frames: 0,
     over: 0,
     report: None,
+    seen_us: Vec::new(),
 });
 
 /// `None`: desligado; `Some(0)`: automatico; `Some(us)`: intervalo fixo.
@@ -156,6 +159,33 @@ fn pace_mode() -> Option<u64> {
     })
 }
 
+fn env_u64(name: &str, default: u64, lo: u64, hi: u64) -> u64 {
+    std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(default).clamp(lo, hi)
+}
+/// 9.3: quadros na janela do passo automatico (`LARP_STEADY_WINDOW`, padrao 90 = ~3 s).
+fn pace_window() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| env_u64("LARP_STEADY_WINDOW", 90, 20, 600) as usize)
+}
+/// 9.3: percentil dos quadros recentes que o passo acompanha (`LARP_STEADY_PCT`, padrao 85).
+fn pace_percentile() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| env_u64("LARP_STEADY_PCT", 85, 50, 99) as usize)
+}
+/// 9.3: fps maximo do passo automatico (`LARP_STEADY_MAX_FPS`, 0 = o do jogo).
+fn pace_ceiling_us() -> f64 {
+    static N: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *N.get_or_init(|| match env_u64("LARP_STEADY_MAX_FPS", 0, 0, 240) {
+        0 => 0.0,
+        f => 1e6 / f as f64,
+    })
+}
+/// 9.3: fps minimo do passo automatico (`LARP_STEADY_MIN_FPS`, padrao 15): abaixo disso nao espera.
+fn pace_floor_us() -> f64 {
+    static N: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *N.get_or_init(|| 1e6 / env_u64("LARP_STEADY_MIN_FPS", 15, 5, 120) as f64)
+}
+
 fn pace(entered: Instant) {
     let Some(mode) = pace_mode() else {
         return;
@@ -169,7 +199,8 @@ fn pace(entered: Instant) {
         };
         let work = entered.saturating_duration_since(last).as_micros().min(1_000_000) as u32;
         p.work_us.push_back(work);
-        if p.work_us.len() > 60 {
+        // 9.3: janela de ~3 s (90 quadros) em vez de 2: um pico isolado nao mexe no passo.
+        if p.work_us.len() > pace_window() {
             p.work_us.pop_front();
         }
         let want = if mode != 0 {
@@ -177,18 +208,22 @@ fn pace(entered: Instant) {
         } else {
             let mut sorted: Vec<u32> = p.work_us.iter().copied().collect();
             sorted.sort_unstable();
-            let p80 = sorted.get(sorted.len() * 4 / 5).copied().unwrap_or(work) as f64;
-            p80 * 1.03
+            let pct = sorted.get(sorted.len() * pace_percentile() / 100).copied().unwrap_or(work) as f64;
+            pct * 1.03
         };
-        let want = want.clamp(asked_us, 66_667.0);
-        // Sobe rapido (meio caminho por quadro), desce devagar (~30 quadros).
+        let want = want.max(asked_us.max(pace_ceiling_us())).min(pace_floor_us().max(asked_us));
+        // 9.3: sobe rapido (meio caminho por quadro) quando a cena pesa, desce bem devagar
+        // (~2 s) e so quando o passo novo e 5% mais rapido: sem gangorra entre dois passos.
         p.target_us = if p.target_us <= 0.0 {
             want
         } else if want > p.target_us {
             p.target_us + (want - p.target_us) * 0.5
+        } else if want < p.target_us * 0.95 {
+            p.target_us + (want - p.target_us) * 0.015
         } else {
-            p.target_us + (want - p.target_us) * 0.033
+            p.target_us
         };
+        p.seen_us.push(work.max(1));
         p.frames += 1;
         if f64::from(work) > p.target_us * 1.1 {
             p.over += 1;
@@ -202,12 +237,24 @@ fn pace(entered: Instant) {
             if p.report.is_some() && p.frames > 0 {
                 let alvo = format!("{:.1}", 1e6 / p.target_us.max(1.0));
                 let espera = format!("{:.2}", p.slept_us as f64 / 1000.0 / p.frames as f64);
+                let mut v = std::mem::take(&mut p.seen_us);
+                v.sort_unstable();
+                let n = v.len().max(1);
+                let mean = v.iter().map(|&x| f64::from(x)).sum::<f64>() / n as f64;
+                let sd = (v.iter().map(|&x| (f64::from(x) - mean).powi(2)).sum::<f64>() / n as f64).sqrt();
+                let q = |f: usize| v.get(v.len() * f / 100).copied().unwrap_or(0) as f64 / 1000.0;
+                let brutas = v.iter().filter(|&&x| f64::from(x) > mean * 1.5).count();
                 tracing::info!(
                     alvo_fps = alvo.as_str(),
                     quadros = p.frames,
                     acima_do_alvo = p.over,
                     espera_media_ms = espera.as_str(),
-                    "ritmo estavel: passo dos ultimos 10 s"
+                    "9.3 ritmo estavel: passo dos ultimos 10 s; quadro mediano {:.1} ms, p95 {:.1}, p99 {:.1}, desvio {:.1} ms, \
+                     quedas brutas (quadro 50% acima da media) {brutas}",
+                    q(50),
+                    q(95),
+                    q(99),
+                    sd / 1000.0
                 );
             }
             p.frames = 0;
