@@ -2336,10 +2336,15 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
                         None,
                         None,
                     );
-                    tracing::info!(
-                        ok = r.is_ok(),
-                        "9.1.2: otimizacao de fundo do driver (shaders recompilados nas D3D Background Threads) desligada"
-                    );
+                    if r.is_ok() {
+                        tracing::info!("9.2: otimizacao de fundo do driver desligada (shaders nao sao recompilados nas D3D Background Threads)");
+                    } else {
+                        tracing::warn!(
+                            "9.2: o Windows recusou desligar a otimizacao de fundo do driver: so funciona com o Modo de \
+                             Desenvolvedor do Windows ligado (Configuracoes > Sistema > Para desenvolvedores). Sem ele, as \
+                             threads do driver vao para os nucleos E"
+                        );
+                    }
                 }
                 Err(_) => tracing::info!("9.1.2: o driver nao tem ID3D12Device6; otimizacao de fundo como esta"),
             }

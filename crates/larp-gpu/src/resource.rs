@@ -1531,6 +1531,37 @@ pub(crate) fn host_waits(this: This) -> bool {
         && r.host.made.get().is_none()
 }
 
+/// 9.2: texturas de host criadas sem zerar a memoria (`D3D12_HEAP_FLAG_CREATE_NOT_ZEROED`,
+/// `LARP_TEXTURE_NOT_ZEROED=0` volta a zerar). No console a memoria de uma textura e a da
+/// title, nunca zerada; aqui zerar custava parte dos ~0,7 ms de cada copia de host, e a
+/// sessao 9.1.2 fez ~150 delas por segundo (751 a cada 5 s), na thread que traduz.
+fn not_zeroed() -> windows::Win32::Graphics::Direct3D12::D3D12_HEAP_FLAGS {
+    use windows::Win32::Graphics::Direct3D12::{D3D12_HEAP_FLAG_CREATE_NOT_ZEROED, D3D12_HEAP_FLAG_NONE};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_TEXTURE_NOT_ZEROED").is_ok_and(|v| matches!(v.trim(), "0" | "nao" | "off"));
+        tracing::info!(on, "9.2: texturas de host criadas sem zerar a memoria (LARP_TEXTURE_NOT_ZEROED)");
+        on
+    }) {
+        D3D12_HEAP_FLAG_CREATE_NOT_ZEROED
+    } else {
+        D3D12_HEAP_FLAG_NONE
+    }
+}
+
+/// 9.2: criacoes comprometidas de textura de host: quantas, us, megapixels.
+pub(crate) static COMMITTED_STATS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+struct CommittedTimer(std::time::Instant, u64);
+impl Drop for CommittedTimer {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        COMMITTED_STATS[0].fetch_add(1, Relaxed);
+        COMMITTED_STATS[1].fetch_add(self.0.elapsed().as_micros() as u64, Relaxed);
+        COMMITTED_STATS[2].fetch_add(self.1, Relaxed);
+    }
+}
+
 /// 7.9: conta uma copia de host feita e o tempo dela, ao sair.
 struct MadeTimer(std::time::Instant);
 
@@ -2353,7 +2384,7 @@ fn host_texture(
         crate::residency::texture_heap_flag(&host.device)
     } else {
         D3D12_HEAP_FLAG_NONE
-    });
+    } | not_zeroed());
     let make = |casts: &[u32]| {
         let formats: Vec<windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT> =
             casts.iter().map(|&f| windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32)).collect();
@@ -2423,6 +2454,8 @@ fn host_texture(
             }
         }
         let _zone = larp_tracy::zone!("host texture: CreateCommittedResource3");
+        let committed_at = std::time::Instant::now();
+        let _committed = CommittedTimer(committed_at, d.width as u64 * u64::from(d.height.max(1)));
         // SAFETY: a description of the host's layout, a clear value of the
         // same (format, then color or depth and stencil), the formats as
         // many as given; the out pointer is ours.
@@ -3166,14 +3199,20 @@ pub(crate) fn made_line() -> Option<String> {
     use std::sync::atomic::Ordering::Relaxed;
     let v = MADE_STATS.each_ref().map(|c| c.swap(0, Relaxed));
     (v.iter().any(|&x| x != 0)).then(|| {
+        let c = COMMITTED_STATS.each_ref().map(|x| x.swap(0, Relaxed));
         format!(
             "texturas feitas na hora (5 s): {} colocadas novas ({:.1} ms), {} esperas por uma colocada sendo feita, \
-             {} copias de host feitas ({:.1} ms)",
+             {} copias de host feitas ({:.1} ms; {:.2} ms cada); 9.2: {} delas comprometidas ({:.1} ms, {:.1} Mpixels), \
+             as outras no pool de alias",
             v[0],
             v[1] as f64 / 1000.0,
             v[2],
             v[3],
-            v[4] as f64 / 1000.0
+            v[4] as f64 / 1000.0,
+            if v[3] > 0 { v[4] as f64 / 1000.0 / v[3] as f64 } else { 0.0 },
+            c[0],
+            c[1] as f64 / 1000.0,
+            c[2] as f64 / 1e6
         )
     })
 }

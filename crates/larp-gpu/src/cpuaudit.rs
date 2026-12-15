@@ -156,34 +156,81 @@ fn to_efficient(tid: u32) {
     if !*ON.get_or_init(|| !std::env::var("LARP_DRIVER_ON_E").is_ok_and(|v| matches!(v.trim(), "0" | "nao" | "off"))) {
         return;
     }
-    let ids = crate::cores::efficient_ids();
-    if ids.is_empty() {
+    let mask = efficient_mask();
+    if mask == 0 {
         return;
     }
     let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
     if !done.get_or_insert_with(Default::default).insert(tid) {
         return;
     }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetThreadSelectedCpuSets(thread: isize, ids: *const u32, count: u32) -> i32;
-    }
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenThread, THREAD_SET_LIMITED_INFORMATION};
-    // SAFETY: a thread of this process, opened and closed here; the system's own CPU set ids.
+    use windows_sys::Win32::System::Threading::{
+        OpenThread, SetThreadAffinityMask, THREAD_QUERY_INFORMATION, THREAD_SET_INFORMATION,
+    };
+    // SAFETY: a thread of this process, opened and closed here; a mask of this group's processors.
     unsafe {
-        let h = OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, tid);
-        if !h.is_null() {
-            if SetThreadSelectedCpuSets(h as isize, ids.as_ptr(), ids.len() as u32) != 0 {
-                MOVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            CloseHandle(h);
+        let h = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, 0, tid);
+        if h.is_null() {
+            FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
         }
+        if SetThreadAffinityMask(h, mask as usize) != 0 {
+            MOVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        CloseHandle(h);
     }
 }
+
+/// 9.2: os processadores logicos dos nucleos E (classe de eficiencia abaixo da maior),
+/// lidos do Windows sem depender de nenhuma opcao. 0 = processador sem nucleos E.
+#[cfg(windows)]
+fn efficient_mask() -> u64 {
+    static MASK: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetSystemCpuSetInformation(info: *mut u8, length: u32, returned: *mut u32, process: isize, flags: u32) -> i32;
+        }
+        let mut len = 0u32;
+        // SAFETY: asks the size, then fills a buffer of that size.
+        unsafe { GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut len, 0, 0) };
+        if len == 0 {
+            return 0;
+        }
+        let mut buf = vec![0u8; len as usize];
+        if unsafe { GetSystemCpuSetInformation(buf.as_mut_ptr(), len, &mut len, 0, 0) } == 0 {
+            return 0;
+        }
+        // SYSTEM_CPU_SET_INFORMATION: Size 0, Type 4, Id 8, Group 12, LogicalProcessorIndex 14, EfficiencyClass 18.
+        let mut items: Vec<(u8, u8)> = Vec::new();
+        let mut at = 0usize;
+        while at + 24 <= len as usize {
+            let size = u32::from_le_bytes(buf[at..at + 4].try_into().unwrap_or([0; 4])) as usize;
+            if size < 24 {
+                break;
+            }
+            let group = u16::from_le_bytes([buf[at + 12], buf[at + 13]]);
+            if u32::from_le_bytes(buf[at + 4..at + 8].try_into().unwrap_or([1; 4])) == 0 && group == 0 {
+                items.push((buf[at + 14], buf[at + 18]));
+            }
+            at += size;
+        }
+        let best = items.iter().map(|i| i.1).max().unwrap_or(0);
+        let mask = items.iter().filter(|i| i.1 < best && i.0 < 64).fold(0u64, |m, i| m | 1u64 << i.0);
+        tracing::info!(mask = format_args!("{mask:#x}"), "9.2: nucleos E para as threads do driver");
+        mask
+    })
+}
+static FAILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MOVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn line(prev: &Window, threads: &[Thread], secs: f64) -> String {
+    static COPIES_BEFORE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now_copies = crate::resource::COPIES_MADE.load(std::sync::atomic::Ordering::Relaxed);
+    let copies = now_copies.saturating_sub(COPIES_BEFORE.swap(now_copies, std::sync::atomic::Ordering::Relaxed));
     let marked = MARKED.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     // Por classe: (soma em %, threads, a mais ocupada em %).
     let mut sums: [(f64, usize, f64); 7] = [(0.0, 0, 0.0); 7];
@@ -237,9 +284,11 @@ fn line(prev: &Window, threads: &[Thread], secs: f64) -> String {
         .join("; ");
     let busiest = top.iter().take(10).map(|(p, n)| format!("{n} {p:.0}%")).collect::<Vec<_>>().join(", ");
     format!(
-        "9.1.2 auditoria de CPU ({secs:.0} s): processadores logicos ocupados em media {:.2} de {}; {classes}. Mais ocupadas: {busiest}. Threads do driver mandadas para os nucleos E ate agora: {}",
+        "9.2 auditoria de CPU ({secs:.0} s): processadores logicos ocupados em media {:.2} de {}; {classes}. Mais ocupadas: {busiest}. Threads do driver nos nucleos E: {} (falharam {}). Copias de host de textura na janela: {}",
         total / 100.0,
         std::thread::available_parallelism().map_or(0, |n| n.get()),
-        MOVED.load(std::sync::atomic::Ordering::Relaxed)
+        MOVED.load(std::sync::atomic::Ordering::Relaxed),
+        FAILED.load(std::sync::atomic::Ordering::Relaxed),
+        copies
     )
 }
