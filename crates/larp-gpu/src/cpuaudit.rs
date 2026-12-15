@@ -70,6 +70,7 @@ pub(crate) fn report() -> Option<String> {
     if !on() {
         return None;
     }
+    let _z = larp_tracy::zone!("9.4 auditoria de CPU");
     #[cfg(windows)]
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());

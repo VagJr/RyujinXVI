@@ -3344,6 +3344,7 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
 /// Look up or create the placed resource under the shared table's lock.
 /// The description has already been canonicalized by [`placed_desc_key`].
 fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
+    let _z = larp_tracy::zone_fine!("9.4 textura: procura colocada por endereco");
     let key = (address, *desc);
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     // 7.9: a textura e feita FORA da trava da tabela (a marca `PLACED_MAKING` fica no

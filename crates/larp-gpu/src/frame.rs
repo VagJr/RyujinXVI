@@ -198,6 +198,7 @@ fn pace(entered: Instant) {
             return;
         };
         let work = entered.saturating_duration_since(last).as_micros().min(1_000_000) as u32;
+        larp_tracy::plot!("9.4 quadro do jogo (ms)", f64::from(work) / 1000.0);
         p.work_us.push_back(work);
         // 9.3: janela de ~3 s (90 quadros) em vez de 2: um pico isolado nao mexe no passo.
         if p.work_us.len() > pace_window() {
@@ -264,7 +265,9 @@ fn pace(entered: Instant) {
         }
         sleep
     };
+    larp_tracy::plot!("9.4 ritmo: espera do nucleo (us)", sleep.as_micros() as u64);
     if !sleep.is_zero() {
+        let _z = larp_tracy::zone!("9.4 frame: nucleo de ritmo segurando o quadro");
         sleep_then_spin(sleep);
     }
     PACER.lock().unwrap_or_else(|e| e.into_inner()).last = Some(Instant::now());

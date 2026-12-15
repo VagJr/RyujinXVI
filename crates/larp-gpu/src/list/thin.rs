@@ -1546,6 +1546,7 @@ impl Recording {
     }
 
     fn run_guarded(self: &Arc<Self>) {
+        let _z = larp_tracy::zone!("9.4 thin: traducao na propria thread (inline)");
         // An inline caller must finish its work before returning.
         let _ = self.run_slice(None);
     }
@@ -1563,6 +1564,7 @@ impl Recording {
     /// Translates what there is. Combines recording the previous chunk's
     /// completion with taking the next chunk under a single `self.inner` lock.
     fn run_inner(self: &Arc<Self>, worker: bool, slot: Option<usize>) -> Option<Arc<Self>> {
+        let _z = larp_tracy::zone!("9.4 thin: traduz gravacao", "worker={worker} slot={slot:?}");
         let demand_prio = slot.is_some() && priority_mode() == PriorityMode::Demand;
         let active_epoch = slot.map(|s| (s, WORKER_SLOTS[s].begin_recording()));
         let _owner_guard = active_epoch.map(|(s, ep)| {
@@ -1879,6 +1881,7 @@ fn start() {
                         if !spun && spin_us() > 0 {
                             spun = true;
                             drop(ready);
+                            let _z = larp_tracy::zone!("9.4 thin: tradutora girando sem trabalho");
                             let until = std::time::Instant::now() + std::time::Duration::from_micros(spin_us());
                             let mut seen = false;
                             while !seen && std::time::Instant::now() < until {
@@ -1896,7 +1899,9 @@ fn start() {
                         }
                         spun = false;
                         ready.idle += 1;
+                        let _z = larp_tracy::zone!("9.4 thin: tradutora dormindo (sem trabalho)");
                         ready = WORK.wait(ready).unwrap_or_else(|e| e.into_inner());
+                        drop(_z);
                         ready.idle -= 1;
                     }
                 };
@@ -2139,6 +2144,7 @@ pub(crate) fn core_begin(lists: &[This]) -> Result<Begun, Begun> {
                 CORE_SYNC.fetch_add(1, Relaxed);
                 return Err(begun);
             }
+            let _z = larp_tracy::zone!("9.4 nucleo: envio espera reescrita acabar");
             core = CORE_MOVED.wait_timeout(core, left).unwrap_or_else(|e| e.into_inner()).0;
         }
         CORE_SPUN.fetch_add(1, Relaxed);
@@ -2204,6 +2210,8 @@ fn core_settle(block: Option<u32>) {
 /// Espera ate cada gravacao de `pending` estar traduzida: as que estao na fila
 /// sao traduzidas aqui mesmo, as outras sao esperadas.
 fn settle_wait(mut pending: Vec<Arc<Recording>>) {
+    let _z = larp_tracy::zone!("9.4 nucleo: jogo espera traducao (reescrita)", "{} gravacoes", pending.len());
+    larp_tracy::plot!("9.4 gravacoes esperadas na reescrita", pending.len());
     // 7.8.3: a reescrita espera so por estas gravacoes: elas passam na frente de tudo
     // (marcadas como exigidas, com um envio aberto, e levadas ao comeco da fila), as
     // tradutoras ocupadas com listas mais novas cedem a vez a cada `worker_quantum()`
@@ -2312,6 +2320,7 @@ static TABLE_SETTLE_RECS: AtomicU64 = AtomicU64::new(0);
 /// ligaram foram esperadas antes delas, e nenhum envio novo entra no nucleo
 /// durante a reescrita), entao nenhuma traducao esperada aqui para nelas.
 fn settle_table(table: usize) {
+    let _z = larp_tracy::zone!("9.4 nucleo: reescrita confere tabela", "tabela {table}");
     let pending: Vec<Arc<Recording>> = {
         let mut core = held(&CORE);
         core.pending.retain(|r| !r.done());
@@ -2442,6 +2451,7 @@ fn core_wait_step_us() -> u64 {
 }
 
 pub(crate) fn submit_finish(begun: Begun) -> Finished {
+    let _z = larp_tracy::zone!("9.4 thin: fim da submissao (espera traducao)");
     let Begun { out, slots, mut pending, priority, thin_t0, closed_us, lists, on_core } = begun;
     let wait_t0 = std::time::Instant::now();
     let threshold = trace_us();

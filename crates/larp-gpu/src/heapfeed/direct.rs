@@ -286,6 +286,7 @@ pub(super) fn writing(n: usize) -> u64 {
 /// only the CPU's WC stores must land before the GPU is told), a `SeqCst`
 /// fence elsewhere.
 pub(super) fn written(epoch: u64, n: usize) {
+    let _z = larp_tracy::zone_fine!("9.4 heap: jogo anuncia escrita direta");
     #[cfg(target_arch = "x86_64")]
     // SAFETY: `SFENCE` only orders the CPU's own stores; no memory is
     // touched.
