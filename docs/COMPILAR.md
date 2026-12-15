@@ -22,14 +22,14 @@ ferramentas\preparar-ambiente.cmd
 ferramentas\compilar.cmd
 ```
 
-O resultado vai para `saida\RyujinXVI` (launcher, núcleo, shaders e licenças). Abra o `RyujinXVI.exe` de lá. As opções:
+O resultado vai para a pasta `RyujinXVI` **ao lado** da pasta do código (ex.: código em `C:\RyujinXVI-fonte` → programa em `C:\RyujinXVI`): launcher, núcleo, shaders e licenças. Fica fora do código de propósito: o núcleo e o launcher recusam dados e cache dentro de uma árvore de código-fonte. Abra o `RyujinXVI.exe` de lá. As opções:
 
 | Comando | Resultado |
 |---|---|
 | `ferramentas\compilar.cmd` | x86-64-v3 (qualquer CPU com AVX2), LTO completo: a versão de publicar |
 | `ferramentas\compilar.cmd -Nativo` | Com as instruções do **seu** processador: um pouco mais rápido só no seu PC. Nunca publique |
 | `ferramentas\compilar.cmd -ShadersDe C:\caminho\shader-replace` | Sem o DXC, com os shaders prontos |
-| `ferramentas\compilar-tracy.cmd` | Núcleo com o Tracy 0.14.1 em `saida\RyujinXVI-tracy` |
+| `ferramentas\compilar-tracy.cmd` | Núcleo com o Tracy 0.14.1 na pasta `RyujinXVI-tracy` |
 | `powershell -File ferramentas\compilar.ps1 -Modo launcher` | Só o launcher |
 
 A primeira compilação leva de 15 a 40 minutos (LTO completo e uma unidade de geração de código). As próximas reaproveitam as dependências.
@@ -42,9 +42,9 @@ O PGO compila o núcleo duas vezes: a primeira anota o que o jogo realmente exec
 ferramentas\compilar-pgo.cmd
 ```
 
-1. Compila a versão de **treino** em `saida\pgo-treino` e abre o launcher dela.
+1. Compila a versão de **treino** na pasta `RyujinXVI-pgo-treino` e abre o launcher dela.
 2. Você joga **10 a 15 minutos**: rua de dia, dirigir rápido, tiroteio, mirar. Feche o jogo **pelo menu** (as anotações são gravadas a cada 60 s e ao fechar).
-3. Volte à janela e aperte Enter: as anotações (`saida\pgo-dados`) são juntadas com o `llvm-profdata` e a versão final vai para `saida\RyujinXVI`.
+3. Volte à janela e aperte Enter: as anotações (`saida\pgo-dados`) são juntadas com o `llvm-profdata` e a versão final vai para a pasta `RyujinXVI`.
 
 Lições do projeto: contadores atômicos deixaram o anotador lento demais e o perfil errado (7.5); `--sparse` guarda só as funções que rodaram. Refaça o treino quando o código do núcleo mudar bastante.
 

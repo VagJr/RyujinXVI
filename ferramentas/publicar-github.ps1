@@ -8,7 +8,7 @@
 #   6. cria a versao no GitHub (pelo gh, se instalado) ou abre a pagina para voce soltar os 2 arquivos.
 #
 #   -SoCodigo     : so o push do codigo (sem compilar nem criar versao).
-#   -SemCompilar  : usa o que ja esta em saida\RyujinXVI (precisa ser da mesma identidade do commit).
+#   -SemCompilar  : usa o que ja esta na pasta do programa (precisa ser da mesma identidade do commit).
 #   -ShadersDe    : pasta shader-replace pronta (ver compilar.ps1).
 param([string]$Repositorio, [switch]$SoCodigo, [switch]$SemCompilar, [string]$ShadersDe)
 . (Join-Path $PSScriptRoot 'comum.ps1')
@@ -74,7 +74,7 @@ if ($SoCodigo) { Write-Ok "Pronto: https://github.com/$dono"; return }
 if ((Invoke-Git tag -l $tag | Out-String).Trim()) {
     throw "A tag $tag ja existe. Suba a versao em launcher\src-tauri\Cargo.toml, tauri.conf.json, package.json e no CHANGELOG.md (ex.: 1.0.1) e rode de novo."
 }
-$programa = Join-Path $repo 'saida\RyujinXVI'
+$programa = Get-PastaPrograma
 if (-not $SemCompilar) {
     $params = @{ Repositorio = $dono }
     if ($ShadersDe) { $params.ShadersDe = $ShadersDe }
@@ -92,7 +92,7 @@ foreach ($exe in 'RyujinXVI.exe', 'vodka.exe') {
 }
 $commit12 = (Invoke-Git rev-parse HEAD | Out-String).Trim().Substring(0, 12)
 $texto = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Join-Path $programa 'vodka.exe')))
-if ($texto -notmatch "VODKA-BUILD-ID:($commit12-\d{14});") { throw 'O vodka.exe de saida\RyujinXVI nao e deste commit: rode sem -SemCompilar.' }
+if ($texto -notmatch "VODKA-BUILD-ID:($commit12-\d{14});") { throw "O vodka.exe de $programa nao e deste commit: rode sem -SemCompilar." }
 Assert-BuildId (Join-Path $programa 'RyujinXVI.exe') $Matches[1]
 
 # 5. O zip da versao e o SHA-256 (o launcher confere os dois antes de instalar).

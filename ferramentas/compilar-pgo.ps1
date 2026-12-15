@@ -1,5 +1,5 @@
 # RyujinXVI - compilacao com PGO (otimizacao guiada por perfil), em tres passos:
-#   1. compila uma versao de TREINO que anota o caminho quente do codigo (saida\pgo-treino);
+#   1. compila uma versao de TREINO que anota o caminho quente do codigo (pasta RyujinXVI-pgo-treino);
 #   2. voce joga 10-15 minutos com ela (e a medicao: rua de dia, dirigindo, tiroteio, mirando);
 #   3. junta as anotacoes e compila a versao final, otimizada pelo que o jogo realmente executa.
 # -Nativo: tambem com as instrucoes do seu processador (so para o seu PC, nunca para publicar).
@@ -7,8 +7,8 @@
 param([switch]$Nativo, [switch]$SoFinal, [string]$ShadersDe, [string]$Repositorio)
 . (Join-Path $PSScriptRoot 'comum.ps1')
 $repo = $Script:Repo
-$final = Join-Path $repo 'saida\RyujinXVI'
-$treino = Join-Path $repo 'saida\pgo-treino'
+$final = Get-PastaPrograma
+$treino = Get-PastaPrograma '-pgo-treino'
 $comum = @{}
 if ($Nativo) { $comum.Nativo = $true }
 if ($ShadersDe) { $comum.ShadersDe = $ShadersDe }
@@ -30,4 +30,4 @@ if (-not $SoFinal) {
     Read-Host 'Aperte Enter depois de jogar e fechar o jogo'
 }
 & (Join-Path $PSScriptRoot 'compilar.ps1') -Modo pgo-usar -Saida $final @comum
-Write-Ok 'PGO pronto: saida\RyujinXVI tem a versao final otimizada.'
+Write-Ok "PGO pronto: $final tem a versao final otimizada."

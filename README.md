@@ -220,7 +220,7 @@ Guia completo em [`docs/COMPILAR.md`](docs/COMPILAR.md). Resumo:
 
 ```bat
 ferramentas\preparar-ambiente.cmd     :: confere Rust, compilador C++, DXC, Node.js e Git (não baixa instaladores)
-ferramentas\compilar.cmd              :: núcleo + launcher em saida\RyujinXVI (x86-64-v3)
+ferramentas\compilar.cmd              :: núcleo + launcher na pasta RyujinXVI ao lado do código (x86-64-v3)
 ferramentas\compilar-pgo.cmd          :: versão de treino → você joga 10-15 min → versão final com PGO
 ferramentas\compilar-tracy.cmd        :: núcleo com Tracy 0.14.1 para medir
 PUBLICAR-NO-GITHUB.cmd                :: push do código, zip da versão, SHA256SUMS e release no GitHub

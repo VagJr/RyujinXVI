@@ -3,12 +3,12 @@
 #   -Modo normal    : LTO completo, instrucoes x86-64-v3 (roda em qualquer CPU com AVX2). E a de publicar.
 #   -Modo pgo-gerar : nucleo instrumentado: anota o caminho quente enquanto voce joga (saida\pgo-dados).
 #   -Modo pgo-usar  : junta as anotacoes e compila a versao final otimizada por elas (PGO).
-#   -Modo tracy     : nucleo com o Tracy (medicao por zonas), na pasta saida\RyujinXVI-tracy.
+#   -Modo tracy     : nucleo com o Tracy (medicao por zonas), na pasta RyujinXVI-tracy ao lado do codigo.
 #   -Modo launcher  : so o launcher.
 #   -Nativo         : instrucoes do SEU processador (-Ctarget-cpu=native). Mais rapido so no seu PC: nunca publique.
 #   -ShadersDe      : pasta shader-replace pronta (do release oficial do VODKA 0.7.3 ou de uma instalacao),
 #                     para compilar sem o DXC. Sem ela o DXC do Windows SDK compila os shaders.
-#   -Saida          : pasta do programa (padrao saida\RyujinXVI). Dados do jogador nela nunca sao apagados.
+#   -Saida          : pasta do programa (padrao: RyujinXVI ao lado da pasta do codigo). Dados do jogador nela ficam.
 param(
     [ValidateSet('normal', 'pgo-gerar', 'pgo-usar', 'tracy', 'launcher')][string]$Modo = 'normal',
     [switch]$Nativo,
@@ -25,7 +25,7 @@ if (-not $BuildId) { $BuildId = New-BuildId }
 if ($BuildId -notmatch '^[0-9a-f]{12}-\d{14}$') { throw "identidade de compilacao invalida: $BuildId" }
 $dono = Get-RepositorioGitHub $Repositorio
 if (-not $Saida) {
-    $Saida = switch ($Modo) { 'pgo-gerar' { Join-Path $repo 'saida\pgo-treino' } 'tracy' { Join-Path $repo 'saida\RyujinXVI-tracy' } default { Join-Path $repo 'saida\RyujinXVI' } }
+    $Saida = switch ($Modo) { 'pgo-gerar' { Get-PastaPrograma '-pgo-treino' } 'tracy' { Get-PastaPrograma '-tracy' } default { Get-PastaPrograma } }
 }
 $pgoDados = Join-Path $repo 'saida\pgo-dados'
 Write-Passo "RyujinXVI $versao | modo $Modo | identidade $BuildId | repositorio $(if ($dono) { $dono } else { '(nenhum: o launcher nao vai procurar atualizacoes)' })"
@@ -143,6 +143,10 @@ $launcher = Join-Path $launcherDir 'src-tauri\target\release\ryujinxvi-launcher.
 Assert-BuildId $launcher $BuildId
 
 # 4. A pasta do programa (o que ja existe de dados, cache, runtimes e opcoes do jogador fica).
+$Saida = [IO.Path]::GetFullPath($Saida)
+if ($Saida.StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw "A pasta do programa ($Saida) nao pode ficar dentro do codigo-fonte: o jogo recusa dados e cache ali. Use -Saida fora de $repo."
+}
 Write-Passo "Montando $Saida"
 New-Item -ItemType Directory -Force $Saida | Out-Null
 Copy-Item -LiteralPath $launcher -Destination (Join-Path $Saida 'RyujinXVI.exe') -Force

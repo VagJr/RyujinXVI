@@ -40,10 +40,10 @@ Com as zonas finas o Tracy deixa tudo mais lento (o bind sobe de ~11 µs no log 
 
 ## Como fazer uma captura do Tracy
 
-1. Compile o núcleo com o Tracy: `ferramentas\compilar-tracy.cmd` (vai para `saida\RyujinXVI-tracy`).
+1. Compile o núcleo com o Tracy: `ferramentas\compilar-tracy.cmd` (vai para a pasta `RyujinXVI-tracy`, ao lado do código).
 2. Baixe o **Tracy 0.14.1** (a versão do cliente compilado no núcleo; outra versão não conecta) da página oficial: https://github.com/wolfpld/tracy/releases/tag/v0.14.1 e abra o `tracy-profiler.exe`.
 3. Para as zonas finas, defina `LARP_TRACY_FINE=1` no ambiente antes de abrir o launcher da pasta Tracy. Para a amostragem de funções (aba *Sampling*), abra o launcher como administrador.
-4. Abra o jogo pelo `RyujinXVI.exe` de `saida\RyujinXVI-tracy`, clique em **Connect** no Tracy, jogue 2-3 minutos numa cena pesada e salve a captura.
+4. Abra o jogo pelo `RyujinXVI.exe` de `RyujinXVI-tracy`, clique em **Connect** no Tracy, jogue 2-3 minutos numa cena pesada e salve a captura.
 5. Exporte com o `tracy-csvexport` (totais e próprios) e mande os CSV com o log.
 
 ## Como comparar duas versões

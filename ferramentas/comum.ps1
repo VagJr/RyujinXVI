@@ -89,6 +89,12 @@ function Assert-BuildId([string]$Arquivo, [string]$Id) {
     if (-not $texto.Contains("VODKA-BUILD-ID:$Id;")) { throw "$Arquivo nao tem a identidade $Id (compilacao velha ou de outra pasta)" }
 }
 
+# A pasta do programa fica FORA do codigo-fonte (o nucleo e o launcher recusam dados e cache dentro de
+# uma arvore com .larp-root): ao lado do clone. Ex.: fonte em C:\RyujinXVI-fonte -> programa em C:\RyujinXVI.
+function Get-PastaPrograma([string]$Sufixo = '') {
+    Join-Path (Split-Path -Parent $Script:Repo) ('RyujinXVI' + $Sufixo)
+}
+
 # Os arquivos do programa que vao para a pasta do RyujinXVI e para o zip da versao (nunca dados do jogador).
 function Get-ArquivosDoPrograma {
     [ordered]@{
