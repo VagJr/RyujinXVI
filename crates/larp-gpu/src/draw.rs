@@ -1932,12 +1932,12 @@ impl SlotTable {
 }
 
 /// Max capacity kept per vector inside a [`Built`] across list resets.
-// 10.1: 4 KB -> 64 KB, 16 -> 64 caixas, 256 KB -> 4 MB (memoria em vez de refazer a cada lista).
-const BUILT_KEEP_BYTES: usize = 64 << 10;
+// 10.1.2: 16 KB (10.0: 4 KB; 10.1: 64 KB), 16 caixas e 256 KB como na 10.0.
+const BUILT_KEEP_BYTES: usize = 16 << 10;
 /// Max recycled boxes kept per idle [`State`].
-const BUILT_POOL_MOST: usize = 64;
+const BUILT_POOL_MOST: usize = 16;
 /// Max aggregate heap bytes retained across all pooled [`Built`] boxes in one [`State`].
-const BUILT_POOL_BUDGET_BYTES: usize = 4 << 20;
+const BUILT_POOL_BUDGET_BYTES: usize = 256 << 10;
 
 fn vec_retained_bytes<T>(v: &Vec<T>) -> usize {
     v.capacity().saturating_mul(std::mem::size_of::<T>())
@@ -3735,7 +3735,9 @@ fn trace_graphics_bind(
 impl State {
     pub(crate) fn reset(&mut self, pipeline: This) {
         let _z = larp_tracy::zone!("10.1 estado: limpa no reset da lista");
+        let t = std::time::Instant::now();
         self.clear();
+        crate::host::note_state_clear(t.elapsed().as_micros() as u64);
         self.pipeline = pipeline as usize;
     }
 
@@ -4964,6 +4966,7 @@ impl State {
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let _zone = larp_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
+        let mut bind_sample = BindSample::new();
         // The pass that gave a depth plane what shaders wrote to its twin
         // (`HostList::twin_out`) left the list with state of its own.
         if list.pass_state_left() {
@@ -5104,6 +5107,7 @@ impl State {
         } else {
             None
         };
+        bind_sample.pre();
         let mut writes_buffers = false;
         for stage in &p.stages {
             let t = stage.translated();
@@ -12873,6 +12877,47 @@ thread_local! {
 }
 /// Das amostras (1 draw em 32): ns em bind, entradas, alvos; amostras; ns nas tabelas dentro do bind.
 static DRAW_PARTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// 10.1.2: o bind amostrado em partes: ns antes dos estagios (heaps, assinatura, pipeline, contexto
+/// de lista), ns do bind inteiro, amostras, e quantos estagios.
+static BIND_PARTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+struct BindSample {
+    at: Option<std::time::Instant>,
+    pre_done: bool,
+}
+
+impl BindSample {
+    #[inline(always)]
+    fn new() -> Self {
+        BindSample { at: DRAW_SAMPLING.get().then(std::time::Instant::now), pre_done: false }
+    }
+    #[inline(always)]
+    fn pre(&mut self) {
+        if let Some(at) = self.at
+            && !self.pre_done
+        {
+            self.pre_done = true;
+            BIND_PARTS[0].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for BindSample {
+    fn drop(&mut self) {
+        if let Some(at) = self.at {
+            BIND_PARTS[1].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            BIND_PARTS[2].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 10.1.2: (us antes dos estagios, us do bind inteiro, amostras) desde a ultima chamada.
+pub(crate) fn take_bind_parts() -> (f64, f64, u64) {
+    let v = BIND_PARTS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    let n = v[2].max(1) as f64;
+    (v[0] as f64 / n / 1e3, v[1] as f64 / n / 1e3, v[2])
+}
 
 /// Se uma lista anota os nomes das pipelines que usa (`LARP_OPT_PIPELINE_NAMES=0` desliga).
 fn pipeline_names() -> bool {

@@ -4925,7 +4925,9 @@ pub(crate) const KEEP_BYTES: usize = 256 << 10;
 pub(crate) fn keep_bytes() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
-        let kb = std::env::var("LARP_KEEP_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(4096).clamp(64, 65536);
+        // 10.1.2: 1 MB e so para vetores (limpar um vetor nao custa nada); tabelas de hash voltam aos
+        // 256 KB da 10.0 (limpar uma tabela grande zera toda a capacidade dela a cada reset).
+        let kb = std::env::var("LARP_KEEP_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1024).clamp(64, 65536);
         tracing::info!(kb, "10.1: capacidade guardada por colecao do estado de lista entre resets (LARP_KEEP_KB)");
         kb << 10
     })
@@ -4956,7 +4958,7 @@ impl<T> Reuse for Vec<T> {
 
 impl<K, V, S: Default> Reuse for std::collections::HashMap<K, V, S> {
     fn reuse(&mut self) {
-        if self.capacity().saturating_mul(std::mem::size_of::<(K, V)>()) > keep_bytes() {
+        if self.capacity().saturating_mul(std::mem::size_of::<(K, V)>()) > KEEP_BYTES {
             *self = Self::default();
         } else {
             self.clear();
@@ -4966,7 +4968,7 @@ impl<K, V, S: Default> Reuse for std::collections::HashMap<K, V, S> {
 
 impl<K, S: Default> Reuse for std::collections::HashSet<K, S> {
     fn reuse(&mut self) {
-        if self.capacity().saturating_mul(std::mem::size_of::<K>()) > keep_bytes() {
+        if self.capacity().saturating_mul(std::mem::size_of::<K>()) > KEEP_BYTES {
             *self = Self::default();
         } else {
             self.clear();
@@ -12461,19 +12463,28 @@ impl Drop for HostList {
 
 /// 10.0: resets de lista do jogo: total, quantos fecharam a lista pendente na thread do jogo,
 /// us nesse fechamento, us limpando e reabrindo no driver.
-static RESET_STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static RESET_STATS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+/// 10.1.2: uma limpeza do estado de traducao no reset de uma lista, em us.
+pub(crate) fn note_state_clear(us: u64) {
+    RESET_STATS[4].fetch_add(1, Ordering::Relaxed);
+    RESET_STATS[5].fetch_add(us, Ordering::Relaxed);
+}
 
 /// 10.0: a linha dos resets de lista (desde a ultima).
 pub(crate) fn reset_report() -> Option<String> {
     let v: Vec<u64> = RESET_STATS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-    (v[0] > 0).then(|| {
+    (v[0] + v[4] > 0).then(|| {
         format!(
-            "10.0 reset de lista pelo jogo: {} resets; {} acharam a lista ainda por fechar e o jogo fechou ({:.1} ms); limpar e reabrir no driver {:.1} ms ({:.0} us cada)",
+            "10.1.2 reset de lista: {} resets da lista no host; {} acharam a lista ainda por fechar ({:.1} ms); limpar e reabrir no driver {:.1} ms ({:.0} us cada); estado de traducao limpo {} vezes, {:.1} ms ({:.0} us cada)",
             v[0],
             v[1],
             v[2] as f64 / 1000.0,
             v[3] as f64 / 1000.0,
-            v[3] as f64 / v[0] as f64
+            v[3] as f64 / v[0].max(1) as f64,
+            v[4],
+            v[5] as f64 / 1000.0,
+            v[5] as f64 / v[4].max(1) as f64
         )
     })
 }

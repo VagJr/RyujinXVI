@@ -4537,6 +4537,14 @@ fn split_report(now: std::time::Instant) {
                 alvos_us = format_args!("{targets:.2}"),
                 "custo medio da traducao de um draw por parte (1 em 32 amostrados)"
             );
+            let (pre, whole, nb) = crate::draw::take_bind_parts();
+            if nb > 0 {
+                tracing::info!(
+                    "10.1.2 bind por partes ({nb} amostras): antes dos estagios {pre:.2} us (heaps, assinatura, pipeline, contexto), \
+                     estagios {:.2} us (desses, tabelas {tables:.2} us; resto: constantes, views de raiz, buffers do heap), bind inteiro {whole:.2} us",
+                    (whole - pre).max(0.0)
+                );
+            }
             *last = Some((now, splits, prefix));
         }
         _ => {}

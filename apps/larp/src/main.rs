@@ -68,7 +68,9 @@ fn tune_allocator() {
     // fraco: devolver memoria livre ao Windows em 200 ms e so comprometer pagina quando usada. Cada
     // pagina devolvida volta depois com falta de pagina (zerada pelo Windows) no meio da traducao.
     // Com 24 GB: memoria livre fica com o processo por 10 s e as paginas sao comprometidas de uma vez.
-    let leve = std::env::var("LARP_MEM_MODE").is_ok_and(|v| v.trim() == "leve");
+    // 10.1.2: de volta ao ajuste da 10.0 por padrao (a 10.1 ficou pior na sua sessao);
+    // LARP_MEM_MODE=ram liga o modo da 10.1.
+    let leve = !std::env::var("LARP_MEM_MODE").is_ok_and(|v| v.trim() == "ram");
     // SAFETY: as above.
     unsafe {
         mi_option_set_default(MI_OPTION_PURGE_DELAY, if leve { 200 } else { 10_000 });
