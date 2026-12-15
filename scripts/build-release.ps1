@@ -125,9 +125,9 @@ function Assert-BuildId([string]$Name, [byte[]]$Bytes, [string]$Expected) {
 # Read only the launcher's [package] or [[package]] table, never a dependency's version.
 function Get-LauncherVersion([string]$Path) {
     $packages = @((Get-Content -LiteralPath $Path -Raw) -csplit '(?m)^(?=\[)' |
-        Where-Object { $_ -cmatch '^(?:\[package\]|\[\[package\]\])\s' -and $_ -cmatch '(?m)^name\s*=\s*"larp-launcher"\s*$' })
+        Where-Object { $_ -cmatch '^(?:\[package\]|\[\[package\]\])\s' -and $_ -cmatch '(?m)^name\s*=\s*"ryujinxvi-launcher"\s*$' })
     if ($packages.Count -ne 1 -or $packages[0] -cnotmatch '(?m)^version\s*=\s*"([^"]+)"\s*$') {
-        throw "Expected one larp-launcher package with a version in '$Path'."
+        throw "Expected one ryujinxvi-launcher package with a version in '$Path'."
     }
     $Matches[1]
 }
@@ -221,7 +221,7 @@ if ($WithLinux) {
 }
 
 $exe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
-$launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
+$launcherExe = Join-Path $launcherTargetDir 'release\ryujinxvi-launcher.exe'
 
 if ($SkipBuild) {
     foreach ($path in @($exe, $launcherExe)) {
@@ -356,9 +356,9 @@ foreach ($source in $sources) {
     }
 }
 
-$package = 'vodka-win64'
+$package = 'RyujinXVI-win64'
 $zipName = "$package.zip"
-$setupName = 'VODKA-Setup.exe'
+$setupName = 'RyujinXVI-Setup.exe'
 $linuxName = 'vodka-linux-x86_64.tar.gz'
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package

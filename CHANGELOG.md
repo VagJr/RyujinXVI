@@ -1,4 +1,28 @@
-# Changelog
+# Changelog do RyujinXVI
+
+## 1.0.0 - Primeira versão pública: launcher RyujinXVI, perfis por hardware, núcleo 10.1.2
+
+**RyujinXVI 1.0.0** = motor VODKA 0.7.3 + núcleo RyujinXVI 10.1.2 + launcher RyujinXVI. A história de cada mudança e as medições estão em `docs/HISTORICO.md` e `docs/BENCHMARKS.md`.
+
+### Launcher RyujinXVI
+- Identidade própria (tema Ryujin: abismo do mar, jade e ouro do dragão), ícone e barra lateral com Discord e GitHub.
+- Aba **RyujinXVI**: pasta do jogo e do `game_scarlett_master.exe`, diagnóstico do PC (CPU por CPUID e topologia do Windows, caches, CCDs, letras do modelo; placa, VRAM e driver; RAM; Modo de Desenvolvedor e HAGS), perfil por hardware com o motivo de cada valor, todas as opções do núcleo (`opcoes.ini`, comentários preservados), presets do motor do jogo, preparação de shaders, compilação do código com PGO.
+- **Perfis por hardware**: Intel híbrido, Intel, Ryzen X3D, Ryzen de 2 CCDs, Ryzen, CPUs pequenas e notebooks; NVIDIA RTX/GTX, AMD Radeon, Intel Arc; memória.
+- **Atualização automática** pelo GitHub do projeto (SHA-256 e identidade de compilação conferidos), com os modos Automática / Perguntar / Ficar nesta versão e **volta para versões anteriores**.
+- Plano de energia "máxima" durante o jogo, restaurado ao fechar (inclusive se o launcher fechar no meio).
+- Saves e configurações do F10 em `%LOCALAPPDATA%\RyujinXVI\dados`, nunca reescritos por atualizações.
+
+### Núcleo (10.1.2)
+- Núcleo de envio e de tradução, envio em dois estágios, fechamento em 4 threads, objetos só se mudaram, reescrita por tabela (1ª do quadro espera tudo), heap em paralelo, texturas fora da trava global, mips sem espera e dreno com ajudantes, perfil de CPU console, driver sem recompilação de fundo e nos núcleos E, texturas sem zerar, ritmo suave, memória reservada, alocador leve.
+- Medições no log: bind por partes, reset de lista, auditoria de CPU por thread, ritmo por janela, esperas de quadro.
+- F10 e F9 com a marca RyujinXVI; linha "RyujinXVI versão perfil" no F9; versão e perfil no log.
+
+### Ferramentas
+- `ferramentas\compilar.cmd`, `compilar-pgo.cmd`, `compilar-tracy.cmd`, `preparar-ambiente.cmd`, `analisar-log.ps1` e `PUBLICAR-NO-GITHUB.cmd`.
+
+---
+
+# Changelog do VODKA (upstream, base do RyujinXVI)
 
 ## 0.7.3 - Zero-rebuild RTX 40 tile fix, all-RTX DLSS 5, streaming & CPU pacing, unified Linux launcher
 

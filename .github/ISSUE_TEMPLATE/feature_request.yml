@@ -1,18 +1,18 @@
-name: Feature request
-description: An idea or improvement for VODKA.
+name: Ideia ou melhoria / Feature request
+description: Uma ideia para o RyujinXVI. / An idea for RyujinXVI.
 labels: ["enhancement"]
 body:
   - type: textarea
     id: idea
     attributes:
-      label: What would you like?
-      description: What it should do, and why it would help you.
+      label: O que você gostaria? / What would you like?
+      description: O que deveria fazer e por que ajudaria.
     validations:
       required: true
   - type: textarea
-    id: links
+    id: evidence
     attributes:
-      label: Links
-      description: Another build, mod or LarpCity PR that already does it, if any.
+      label: Medições / Evidence
+      description: Logs, Tracy, FPS antes/depois, se tiver. O projeto só aceita mudança de desempenho com medição.
     validations:
       required: false

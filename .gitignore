@@ -39,3 +39,9 @@ node_modules/
 *.vkt
 *.vkt.*.partial
 /replay-output/
+
+# RyujinXVI: pastas de compilacao e saida das ferramentas\ (nunca vao para o GitHub).
+/target-*/
+/saida/
+*.profraw
+*.profdata

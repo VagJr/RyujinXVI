@@ -1,9 +1,12 @@
-## What changed
+## O que mudou / What changed
 
-Describe the problem and link the issue or report, if any.
+Descreva o problema e o que a mudança faz. Ligue a issue, se houver.
 
-## How to verify
+## Medição / Evidence
 
-Give the steps to reproduce the problem, what changed after the fix, and which checks you ran. Mention anything you couldn't test.
+O RyujinXVI só aceita mudança de desempenho medida: a cena, o hardware (perfil da aba RyujinXVI), as opções, e o antes/depois (linhas do log como "9.3 ritmo estavel", FPS por faixa de draws, ou captura do Tracy). Diga o que não foi possível testar.
 
-For rendering or performance changes, include the scene, GPU, settings and before/after evidence. Note any shader or pipeline cache impact.
+## Conferências
+
+- [ ] `cargo check -p larp` e `pnpm build` no launcher passam
+- [ ] Nenhum arquivo do jogo, save ou binário de SDK proprietário entrou no commit

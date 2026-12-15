@@ -518,7 +518,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     match (first, second) {
         (
             "vodka.exe" | "larp.exe" | "RyujinXVI.exe" | "LICENSE" | "README.md"
-            | "CHANGELOG.md",
+            | "CHANGELOG.md" | "ryujinxvi-portable.txt" | "repositorio.txt" | "VERSAO.txt",
             None,
         ) => Some(clean),
         ("linux", Some(file))

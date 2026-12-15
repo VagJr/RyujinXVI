@@ -1,278 +1,266 @@
-# VODKA
+<p align="center"><img src="docs/img/ryujinxvi-banner.png" alt="RyujinXVI" width="100%"></p>
 
-**[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
+<p align="center">
+  <a href="https://discord.gg/z4JXVuchn3"><img alt="Discord" src="https://img.shields.io/badge/Discord-comunidade%20RyujinXVI-2fd6a3?style=for-the-badge"></a>
+  <a href="https://github.com/SEU_USUARIO/RyujinXVI/releases/latest"><img alt="Versão" src="https://img.shields.io/github/v/release/SEU_USUARIO/RyujinXVI?style=for-the-badge&color=f0b941&label=vers%C3%A3o"></a>
+  <a href="LICENSE"><img alt="Licença GPL-3.0" src="https://img.shields.io/badge/licen%C3%A7a-GPL--3.0-334f4b?style=for-the-badge"></a>
+</p>
 
-VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
+# RyujinXVI
 
-**This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
+**RyujinXVI** é um port de compatibilidade que roda no Windows, a partir da **sua própria cópia**, o título de Xbox Series de ID `7952987A`. Ele é construído sobre o motor **VODKA 0.7.3** (fork do `larp`, a camada de compatibilidade Xbox Series → Direct3D 12) e soma a ele:
 
-## Community & support
+- um **núcleo de tradução e envio** reescrito e medido versão a versão (de 7.0 a 10.1.2): o jogo entrega as listas de desenho e segue simulando, enquanto tradução, preparo e envio correm em threads próprias;
+- um **launcher próprio**, com atualização automática pelo GitHub, volta para versões anteriores, todas as configurações do jogo e do núcleo, preparação de shaders e compilação com PGO;
+- **perfis por hardware**: o launcher identifica o processador (fabricante, modelo, letras do modelo, núcleos rápidos e eficientes, caches), a placa de vídeo, a memória e o Windows, e ajusta threads, memória e GPU para aquele PC;
+- uma **identidade própria**: tema Ryujin no launcher, no menu F10 e no painel F9 dentro do jogo.
 
-- Chat, help and news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
-- Support development: [Ko-fi](https://ko-fi.com/skuza)
-- Mirror (code and releases, used by the launcher when GitHub is down): [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
+Este repositório também é um **projeto de referência**: cada mudança veio de uma medição (log do jogo, auditoria de CPU por thread ou captura do Tracy), e tudo o que deu certo, deu errado ou foi desfeito está documentado em [`docs/HISTORICO.md`](docs/HISTORICO.md).
 
-## Requirements
+> [!IMPORTANT]
+> **Nenhum arquivo do jogo vem com o RyujinXVI.** O repositório e os pacotes não contêm código, recursos, saves, caches ou chaves do jogo, nem binários de SDK proprietários (DLSS, FSR, Agility SDK são baixados pelo launcher dos sites dos fabricantes, com SHA-256 conferido). Use uma cópia que você possui. O projeto não tem relação com a desenvolvedora nem com a distribuidora do jogo, nem com a Microsoft, a NVIDIA, a AMD ou a Intel, nem com o emulador Ryujinx. Pedidos de arquivos do jogo são fechados.
 
-- **NVIDIA GeForce RTX** is the tested Windows configuration. **AMD Radeon RDNA 2 and newer** support is experimental. Start with FSR and leave NVIDIA features off. GPUs without mesh shaders may show missing objects. Intel graphics remain unverified.
-- Selected Radeon RX 7000 cards enable the car glass shader by default. RX 6000, RX 9000 and unrecognized Radeon devices skip it because some drivers hang or crash during compilation. Car windows may appear dark or flicker when it is skipped. Set `LARP_AMD_GLASS_PREPASS=0` before starting the launcher to disable the shader on other Radeon cards.
-- Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2. For experimental Linux support, see the [Linux guide](linux/README.md).
-- A Direct3D 12 GPU and driver with enhanced barriers, Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. The benchmark below used an RTX 3070 and the Series S preset. Other GPUs, drivers, and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
-- On Windows, Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
+---
 
-## Quick start
+## Sumário
 
-For a per-user Windows installation, download `VODKA-Setup.exe` and `SHA256SUMS.txt` from the same release. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\VODKA-Setup.exe` before running it. Choose a dedicated VODKA folder.
+1. [O que tem nesta versão](#o-que-tem-nesta-versão)
+2. [Requisitos](#requisitos)
+3. [Instalação em 5 minutos](#instalação-em-5-minutos)
+4. [O launcher, aba por aba](#o-launcher-aba-por-aba)
+5. [Perfis por hardware](#perfis-por-hardware)
+6. [Desempenho medido](#desempenho-medido)
+7. [Como o port funciona](#como-o-port-funciona)
+8. [Correções que acabaram com os problemas de tradução](#correções-que-acabaram-com-os-problemas-de-tradução)
+9. [O processo: como cada versão foi feita](#o-processo-como-cada-versão-foi-feita)
+10. [Tutoriais](#tutoriais)
+11. [Compilar, PGO e publicar](#compilar-pgo-e-publicar)
+12. [Problemas comuns](#problemas-comuns)
+13. [Créditos e licença](#créditos-e-licença)
+14. [In English](#in-english)
 
-For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
+---
 
-To keep launcher settings beside the executable, create an empty file named `vodka-portable.txt` next to `vodka-launcher.exe` before first launch. Existing saves and settings stay where they are.
+## O que tem nesta versão
 
-New installations follow the Windows display language. Choose **Settings → Game & Paths → Launcher Language** to switch languages or return to **System Default**. This setting only changes the launcher. The game has its own text and subtitle setting.
+**RyujinXVI 1.0.0** = motor VODKA 0.7.3 + núcleo RyujinXVI 10.1.2 + launcher RyujinXVI.
 
-With multiple controllers connected, Auto checks for duplicate input from remapping software. This can delay PlayStation buttons and triggers by about 16 ms. Two simultaneous button presses on different controllers can look like a duplicate.
+| Parte | O que faz |
+|---|---|
+| **Núcleo de envio e de tradução** | O jogo não espera mais as tradutoras: a espera, o preparo e o envio de cada quadro rodam em ordem numa thread própria (`larp-submit-ahead`), e as chamadas ao driver numa segunda (`larp-driver`). |
+| **Fechamento em paralelo** | O `Close()` das listas traduzidas em 4 threads (eram 15-25 ms por quadro na thread de envio). |
+| **Objetos só se mudaram** | Buffers que o jogo deixa abertos só sobem para a placa se o jogo escreveu neles (write-watch do Windows): 8-10 ms por quadro a menos. |
+| **Reescrita por tabela** | A reescrita de uma tabela global de descritores espera só as listas que ligaram aquela tabela (a 1ª do quadro ainda espera todas: o "freio" que mantém o ritmo). |
+| **Heap em paralelo** | As threads do jogo copiam descritores para a placa ao mesmo tempo; só esperam entre si as cópias que caem nos mesmos bytes (39 → 15 ms de espera por quadro). |
+| **Texturas da mira** | Mips sem espera (a textura nova entra no envio seguinte) e dreno com 6 ajudantes: acabou a queda de ~5 fps por 2 s ao mirar. |
+| **Perfil de CPU "console"** | O jogo nos núcleos rápidos sob o mesmo cache, uma tradutora por núcleo rápido, tradutoras que giram 50 µs antes de dormir, driver e compilação nos núcleos E. |
+| **Driver sem recompilação de fundo** | `SetBackgroundProcessingMode` desliga a recompilação de shaders em segundo plano do driver (até 3-4 threads nos picos). Precisa do Modo de Desenvolvedor do Windows. |
+| **Ritmo suave** | O relógio de quadros só segura o quadro rápido demais (abaixo de 92% da mediana): tira a gangorra sem tirar fps. |
+| **Memória reservada** | Um mínimo rígido de RAM do processo que o Windows não tira (sem falta de página no meio do quadro). |
+| **Instruções AMD do Xbox** | Em Intel, `extrq/insertq`, `mwaitx` e laços de `clzero` (Zen 2) são reescritos uma vez em vez de uma exceção a cada execução. |
+| **Launcher RyujinXVI** | Diagnóstico do PC, perfis, todas as opções, presets do motor, shaders, PGO, atualização automática e downgrade. |
+| **Overlay com a marca** | Tema Ryujin no F9 e no F10, linha "RyujinXVI versão perfil" no F9. |
 
-If a PlayStation controller does not respond, install **SDL3** under **Runtimes** and choose **SDL** under **Settings → Controls → DualSense Controller → PlayStation input**. Restart the game. **Native** gives the controller priority and pauses other controllers while it reports input. **Auto** respects your existing environment overrides. Switching input modes keeps your saved trigger and vibration preferences.
+O que cada versão mudou e mediu: [`docs/HISTORICO.md`](docs/HISTORICO.md). Todas as opções: [`docs/OPCOES.md`](docs/OPCOES.md).
 
-If the mouse pointer stays visible while you use a controller, try setting `LARP_HIDE_PAD_CURSOR=1`. You can also edit `bindings.ini` during play. The game reloads saved changes automatically.
+## Requisitos
 
-### GUI launcher
+| | Mínimo | Testado (PC de referência) |
+|---|---|---|
+| Sistema | Windows 10 ou 11 x64 | Windows 11 |
+| Processador | x86-64 com **AVX2** (x86-64-v3), 6 núcleos | Intel Core i5-13400F (6 P + 4 E, 16 threads, 20 MB L3) |
+| Placa de vídeo | Direct3D 12 com enhanced barriers, Shader Model 6.6, Resource Binding Tier 3, waves de 32, mesh shaders | NVIDIA GeForce RTX 3060 12 GB, Resizable BAR |
+| Memória | 16 GB | 24 GB DDR4-2600 |
+| Disco | SSD (o jogo e o cache de shaders) | SSD NVMe |
+| O jogo | A sua cópia do título Xbox Series `7952987A` (`game_scarlett_master.exe`, versão 1.0.2.1) | |
 
-Keep `vodka-launcher.exe` beside `vodka.exe`. Start on **Play**, choose your game folder and install the recommended files under **Runtimes**. Use **Repair** for files that fail verification. Set graphics options on **Play** and remap keys in **Settings → Controls**. Changes save automatically. If the launcher reports a missing Microsoft Edge WebView2 Runtime, install or repair the Evergreen Runtime and reopen the launcher. The `vodka.exe` command line works without WebView2.
+NVIDIA RTX é a configuração testada do motor VODKA. AMD Radeon RDNA 2 ou mais nova é experimental (comece com FSR). Intel Arc e vídeo integrado ainda não foram verificados. O launcher avisa o que vale para o seu PC.
 
-To watch the opening videos, turn off **Settings → Game & Paths → Skip Intro Movies** before starting the game.
+## Instalação em 5 minutos
 
-**Go back to an older version** in **Settings → Game & Paths → Previous versions**. Select an eligible stable release from v0.4.15 onward, then confirm **Install and restart**. This changes the VODKA launcher and runtime together. Game files, saves and caches stay in place. Older launchers may ignore newer settings, so keep a copy of custom settings and shaders. Use **Check updates** to return to the latest release.
+1. **Baixe** `RyujinXVI-win64.zip` e `SHA256SUMS.txt` da [última versão](https://github.com/SEU_USUARIO/RyujinXVI/releases/latest). Confira o hash no PowerShell: `Get-FileHash -Algorithm SHA256 .\RyujinXVI-win64.zip` deve dar o número do `SHA256SUMS.txt`.
+2. **Extraia** numa pasta própria e gravável, fora da pasta do jogo (ex.: `C:\RyujinXVI`). A instalação é portátil: configurações, opções e logs ficam nessa pasta.
+3. **Abra o `RyujinXVI.exe`**. Na primeira abertura escolha a **pasta do jogo** ou o próprio **`game_scarlett_master.exe`** (aba **RyujinXVI → Jogo → Escolher o executável do jogo**, ou **Configurações → Pastas**).
+4. Em **Sistema → Runtimes**, instale os recomendados para a sua placa (Agility SDK do Direct3D 12, DLSS/Streamline na NVIDIA, FSR, SDL3). O launcher baixa dos fabricantes e confere o SHA-256.
+5. Na aba **RyujinXVI**, clique em **Aplicar perfil deste PC** e depois em **Preparar e jogar**. A primeira preparação demora (tradução de todos os shaders e compilação das pipelines); as próximas aberturas usam o cache.
 
-### First-person camera
+Seus saves e o `settings.ini` do jogo (tudo o que você muda no F10) ficam em `%LOCALAPPDATA%\RyujinXVI\dados` e **nunca são apagados ou reescritos** por atualizações.
 
-First-person FOV requires the supported 1.0.2.1 game executable. Open **Settings → Graphics → First-person FOV** or use **F10 → Picture** in the game. Select **Default** to keep the original camera, or choose 70° to 120°. The number is the base horizontal angle on a 16:9 screen. Zoom and camera effects can change the visible angle. **F7** switches camera mode on supported builds.
+## O launcher, aba por aba
 
-### Linux launcher
+| Aba | O que tem |
+|---|---|
+| **Jogar** | Iniciar o jogo, preparação de shaders, resolução, upscaler (DLSS/FSR/XeSS), geração de quadros, perfil Series S/X, ajustes rápidos de imagem. |
+| **RyujinXVI** | A parte do port: pasta do jogo e do executável, diagnóstico do PC e o perfil dele, shaders e pipelines, presets do motor do jogo, **todas as opções do núcleo** (`opcoes.ini`), política de atualização e versões anteriores, compilação do código com PGO. |
+| **Configurações** | **Todas as configurações do menu F10**, antes de abrir o jogo: imagem, upscaling, qualidade, efeitos, controles (teclado, mouse, DualSense), jogo e pastas, avançadas e experimentais. Mudou aqui ou no F10, fica salvo para as próximas aberturas. |
+| **Saves** | Importar, copiar e restaurar saves, com cópia de segurança automática. |
+| **Mods** | Mods nativos do motor (ligar e desligar). |
+| **Sistema** | Verificações do PC (driver, HAGS, arquivo de paginação, shaders estranhos) e os runtimes. |
+| **Logs** | O log ao vivo, diagnóstico de travamento e relatório de erro. |
 
-Windows and Linux use the same Tauri launcher. On Linux, install GTK 3 and WebKitGTK 4.1, extract `vodka-linux-x86_64.tar.gz` on a Linux filesystem and run `./vodka-launcher` inside the extracted `vodka` directory. In **System**, choose Proton with umu or an initialized Wine prefix for the Windows runtime, then select **Check setup**. Linux support is experimental. See the [Linux guide](linux/README.md) for dependencies, manual updates and command-line helpers.
+Dentro do jogo: **F10** abre o menu de configurações (com a marca RyujinXVI), **F9** o painel de desempenho (fps, 1% low, GPU, CPU, RAM, VRAM, pipelines e a linha *RyujinXVI versão perfil*).
 
-### Command line
+### Atualizações e versões anteriores
 
-Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for RTX 20/30/40 DLSS Frame Generation), FidelityFX, and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.
+A aba **RyujinXVI → Atualizações** tem três modos:
 
-```powershell
-.\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,FSR,SDL3
-$env:LARP_DLSS_PATH = Join-Path $PWD.Path 'dlss'
-$env:LARP_STREAMLINE_DIR = Join-Path $PWD.Path 'streamline'
-$env:LARP_MFG_UNLOCKER = Join-Path $PWD.Path 'mfg\MFGUnlocker.dll'
-$env:LARP_FSR_PATH = Join-Path $PWD.Path 'fsr'
-$env:LARP_RESOLUTION = '1920x1080'
-$env:LARP_FRAME_RATE = '60'
-.\vodka.exe run 'F:\Games\Xbox Series Title\game_scarlett_master.exe' --execute --console series-s
+- **Automática** (padrão): ao abrir, se houver uma versão nova no GitHub do projeto, o launcher baixa, confere o SHA-256, instala e reinicia.
+- **Perguntar**: mostra o aviso e espera você clicar em *Atualizar*.
+- **Ficar nesta versão**: nunca atualiza sozinho.
+
+**Versões anteriores** lista as versões publicadas: escolha uma, confirme, e o launcher instala aquela versão (núcleo e launcher juntos, conferidos pela mesma identidade de compilação). Voltar para uma versão anterior liga "Ficar nesta versão" para ela não ser trocada na próxima abertura. Saves, configurações e cache de shaders ficam.
+
+## Perfis por hardware
+
+O diagnóstico lê o processador pelo CPUID e pela topologia do Windows (`GetLogicalProcessorInformationEx`: núcleos, classe de eficiência, SMT, caches L2/L3 por núcleo e por CCD), a placa pelo DXGI, a memória e as chaves do Windows (Modo de Desenvolvedor, HAGS, Modo de Jogo). Daí sai um perfil com um nome curto (aparece no F9) e os valores do `opcoes.ini` para aquele PC, cada um com o motivo. O código é [`launcher/src-tauri/src/ryujinxvi/perfil.rs`](launcher/src-tauri/src/ryujinxvi/perfil.rs); a explicação completa está em [`docs/PERFIS-HARDWARE.md`](docs/PERFIS-HARDWARE.md).
+
+| Classe | Exemplo | Onde o jogo roda | Tradutoras | Giro | Especial |
+|---|---|---|---|---|---|
+| Intel híbrido | i5-13400F, i7-12700K, Core Ultra | núcleos P | 1 por núcleo P (máx. 8) | 50 µs | compilação de pipelines e driver nos núcleos E |
+| Intel sem núcleos E | i7-9700K, i5-10400 | todos os núcleos | 1 por núcleo; sem SMT, 2 a menos | 20-50 µs | — |
+| AMD Ryzen X3D | 7800X3D, 7950X3D | o CCD com 3D V-Cache | 1 por núcleo do CCD | 50 µs | instruções Zen nativas (sem reescrita) |
+| AMD Ryzen 2 CCDs | 5900X, 7950X | um CCD (o L3 não se divide) | 1 por núcleo do CCD | 50 µs | instruções Zen nativas |
+| AMD Ryzen 1 CCD | 5600X, 7600 | todos | 1 por núcleo | 50 µs | instruções Zen nativas |
+| CPU pequena (≤ 8 threads) | i3, Ryzen 3 | Windows decide | 3 | 0 | fechamento na thread de envio |
+| Notebook (H, HX, HS, U) | i7-12700H, Ryzen 7 7840HS | como a classe | como a classe | 20 µs | energia do Windows (use na tomada) |
+
+Letras do modelo: **K/KF/X** (desbloqueados, clock alto: giro maior), **F** (sem vídeo integrado: nada muda), **H/HX/HS/U/P** (notebook: limite de energia), **G** (Ryzen com vídeo integrado, L3 menor), **X3D** (V-Cache: o jogo no CCD com mais cache).
+
+Memória: 16 GB → 4 GB reservados, 24 GB → 8, 32 GB → 10, 48 GB ou mais → 12. Placa: NVIDIA RTX → DLSS; GTX, Radeon e Arc → FSR; menos de 7 GB de vídeo → vistas guardadas por menos tempo.
+
+> **Medido x derivado.** Os valores foram medidos no PC de referência (Intel 6P+4E com RTX 30). Para as outras classes eles são derivados das mesmas medições, sem benchmark naquela combinação ainda: o launcher mostra "perfil derivado". Mande seu log no [Discord](https://discord.gg/z4JXVuchn3) para entrar na tabela de [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
+## Desempenho medido
+
+PC de referência (i5-13400F, RTX 3060 12 GB, 24 GB), perfil Series S, DLSS. O jogo é **limitado pela CPU**: o que manda no fps é quantos desenhos (draws) a cena tem, não a resolução nem o upscaler (trocar DLSS, resolução ou nitidez mudou 1-3 fps na mesma cena). Por isso a comparação é por **faixa de draws por quadro**. FPS do jogo (sem os quadros gerados; com geração 2x a tela mostra o dobro).
+
+| Versão | 1.500–3.000 draws | 3.000–4.500 | 4.500–6.000 | 6.000–8.000 |
+|---|---|---|---|---|
+| VODKA 0.5.4 oficial (10-11/12) | — | 21,4 | 17,3 | 16,6 |
+| VODKA 0.7.0 oficial (13/12) | — | — | — | 14,8 |
+| 0.7.0 + primeiras mudanças (13/12) | — | — | 16,2 | 14,3 |
+| Definitiva 2 (13/12) | — | — | 24,3 | 18,0 |
+| 7.1 — núcleo de tradução + fechar em paralelo | — | 26,5 | 22,0 | 20,1 |
+| 7.6 — objetos só se mudaram | 25,9 | 25,2 | 23,5 | 20,6 |
+| 7.9 — base 0.7.3, texturas fora da trava | — | 24,6 | 23,0 | 23,7 |
+| 9.2 — driver sem recompilação de fundo | 31,2 | 24,7 | 22,2 | 22,1 |
+| **10.1.2 = RyujinXVI 1.0.0** | **33,7** | **26,4** | **22,3** | — |
+
+"—" = menos de 5 amostras de 5 s naquela faixa (a sessão quase não passou por ela).
+
+Nas cenas pesadas (4.500 a 8.000 draws) o VODKA oficial ficou em 15-18 fps e o RyujinXVI em 21-24 neste PC (cerca de +30%). As sessões tiveram cenas, horários do jogo e ajustes diferentes; a tabela completa, com o número de amostras de cada célula, a estabilidade (p95/p99) e como repetir as medições está em [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
+Onde o tempo vai, pela captura do Tracy da versão 10.0 (por quadro, 6 tradutoras): bind de cada draw ~111 ms de CPU somados (≈7.500 draws × 14,7 µs), `ExecuteIndirect` ~40 ms, reset de lista ~45 ms, passe de views do heap ~32 ms; as threads do próprio jogo (gravação das fases de luz, sombras e pós-efeitos) dominam a thread principal. No log da 10.1.2, o bind por draw em jogo ficou em 9,7–13,4 µs (tabelas de textura 3,5–4,8 µs) e a limpeza do estado por reset em 2 µs. Detalhes em [`docs/MEDICOES.md`](docs/MEDICOES.md).
+
+## Como o port funciona
+
+```
+ jogo (código x86-64 do Xbox, rodando direto no PC)
+   │  grava listas de comandos D3D12 do console (threads de gravação, 5-8)
+   ▼
+ núcleo de tradução (larp-list-0..N, "tradutoras")
+   │  cada draw: bind (heaps, assinatura, pipeline, tabelas de textura, constantes) → lista D3D12 do PC
+   ▼
+ núcleo de envio (larp-submit-ahead)          ← o jogo já está simulando o próximo quadro
+   │  espera a tradução, prepara cópias, descritores, texturas, objetos
+   ▼
+ linha do driver (larp-driver) + fechamento (larp-close ×4)
+   │  ExecuteCommandLists, Signal, Wait, Present, na ordem exata
+   ▼
+ placa de vídeo  →  DLSS/FSR, geração de quadros  →  tela
 ```
 
-Run `.\vodka.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. If a `data` or `cache` folder already exists beside `vodka.exe`, as in a portable installation, that folder is used instead, and the launcher picks it up on first run too. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
+O relógio de quadros (`frame.rs`) mede cada quadro e só segura o rápido demais (ritmo suave). A auditoria de CPU (`cpuaudit.rs`) mede, a cada 10 s, o uso de cada thread por classe (tradutoras, gravação, envio, driver) e move as threads de fundo do driver para os núcleos E. A explicação completa, com os arquivos de cada parte, está em [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md).
 
-### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
+## Correções que acabaram com os problemas de tradução
 
-On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:
+| Problema | Causa encontrada | Correção | Versão |
+|---|---|---|---|
+| Travou 20 s no carregamento e fechou (0xC0000005) com o núcleo de envio | A lista traduzida voltava para a reserva e era reaberta antes de ser enviada; e uma trava circular com a reescrita das tabelas globais | As gravações ficam vivas até o envio; antes de reescrever, a thread do jogo termina ou ajuda as traduções pendentes | 7.0 |
+| Bordas de textura "esticando" em movimento | O heap de descritores escrito no lugar enquanto quadros anteriores ainda rodavam na placa | Heap direto desligado na 5.1; voltou na base 0.7.3, que ordena as escritas no mesmo lugar, e o heap em paralelo mantém essa ordem | 5.1, 7.8.3, 9.1 |
+| Texturas falhando por um instante | O envio esperava até 20 ms a reescrita e traduzia listas lendo tabelas já reescritas | Espera volta a 300 µs e cai no caminho síncrono | 7.8.4 |
+| Carros quadrados e sem definição | `vehicle_lod_bias` e `vehicle_max_texture_quality` entravam antes do mundo carregar | Voltam ao padrão do jogo uma vez; o F10 manda depois | 7.9.1 |
+| Queda de ~5 fps por 2 s ao mirar | A rajada de texturas da mira lida uma por uma e criada na hora no envio (10-81 ms) | Mips sem espera + dreno com 6 ajudantes | 7.1, 7.7 |
+| Som picotando em quadros lentos | Buffer de áudio de 60 ms esvaziava com quadros de 70-150 ms | Folga de 150 ms | 4.0 |
+| Tradutoras paradas atrás de uma textura nova | Cada textura nova era criada com uma trava global presa | Criação fora da trava; só espera quem procura a mesma textura | 7.9 |
+| Fps subindo devagar até o topo | O driver recompilava shaders em segundo plano por minutos | Recompilação de fundo desligada (Modo de Desenvolvedor) e threads do driver nos núcleos E | 9.1.2, 9.2 |
+| O "freio" do ritmo baixava o fps | O ritmo firme segurava 33-38 ms por quadro (visto no Tracy) | Ritmo suave: só segura o quadro rápido demais | 10.0 |
+| Exceção a cada instrução AMD do Xbox em Intel | `extrq/insertq`, `mwaitx`, `clzero` não existem na Intel | Reescritas uma vez no código do jogo | fase 0.5.4 |
+| Distância de detalhe voltando a 1.0 | O jogo grava 1.0 na escala de LOD ao carregar o mundo | O port devolve o valor escolhido (6.300 → 3.900 draws e 18,5 → 22 fps no mesmo lugar) | fase 0.5.4 |
 
-```ini
-upscaler = dlss
-upscaler_mode = quality
-frame_generator = dlss
-frame_generation = 2x
-reflex = on
+## O processo: como cada versão foi feita
+
+O RyujinXVI foi feito num ciclo curto e repetido, documentado inteiro em [`docs/HISTORICO.md`](docs/HISTORICO.md):
+
+1. **Jogar e medir.** Cada sessão grava o log do jogo com linhas de medição próprias do port: fps por faixa de draws, esperas de cada etapa do envio, auditoria de CPU por thread, ritmo dos quadros (p95, p99, desvio), custo do bind por draw, reset de lista.
+2. **Ler o log e achar quem segura o quadro.** Quando o log não bastou, uma captura do **Tracy** (zonas em cada etapa, com amostragem) mostrou onde estava cada milissegundo.
+3. **Mudar uma coisa, com chave para desligar.** Toda mudança nova veio com uma opção no `opcoes.ini` para voltar ao comportamento anterior sem recompilar, e um `rollback` do executável.
+4. **Comparar com a sessão anterior na mesma faixa de draws** e manter só o que mediu melhor. O que piorou foi desfeito e anotado (9.0, 10.1).
+5. **PGO** na versão final: o compilador reorganiza o código pelo que o jogo realmente executa.
+
+Fases: **0.5.4 + mudanças** (10-12/12) → **0.7.0 + núcleo de envio** (13/12) → **definitivas 2 a 6.5** (13/12) → **7.0 a 7.9: núcleo de tradução, envio em dois estágios, base 0.7.3** (14/12) → **9.0 a 9.3: CPU, driver e ritmo** (14-15/12) → **9.4 e 10.x: Tracy e ataque aos pontos medidos** (15/12) → **RyujinXVI 1.0.0**.
+
+## Tutoriais
+
+Passo a passo completo em [`docs/TUTORIAIS.md`](docs/TUTORIAIS.md):
+
+- Instalar e jogar pela primeira vez
+- Escolher a pasta ou o executável do jogo
+- Aplicar o perfil do seu PC e entender cada opção
+- Preparar shaders e pipelines (e quando refazer)
+- Ligar o Modo de Desenvolvedor e o HAGS
+- Usar o F9 e o F10; presets do motor do jogo
+- Atualizar, ficar numa versão e voltar para uma anterior
+- Medir: ler o log, fazer uma captura do Tracy, mandar um benchmark
+- Compilar do código, PGO e publicar uma versão
+
+## Compilar, PGO e publicar
+
+Guia completo em [`docs/COMPILAR.md`](docs/COMPILAR.md). Resumo:
+
+```bat
+ferramentas\preparar-ambiente.cmd     :: confere Rust, compilador C++, DXC, Node.js e Git (não baixa instaladores)
+ferramentas\compilar.cmd              :: núcleo + launcher em saida\RyujinXVI (x86-64-v3)
+ferramentas\compilar-pgo.cmd          :: versão de treino → você joga 10-15 min → versão final com PGO
+ferramentas\compilar-tracy.cmd        :: núcleo com Tracy 0.14.1 para medir
+PUBLICAR-NO-GITHUB.cmd                :: push do código, zip da versão, SHA256SUMS e release no GitHub
 ```
 
-Game Default (TAAU) uses the game’s own upscaler. At 1920×1080 it renders at 1280×720. Existing `upscaler = off` settings keep this behavior.
+A aba **RyujinXVI → Compilar do código-fonte (PGO)** do launcher roda esses mesmos scripts.
 
-`upscaler_mode` takes `native` (DLAA with DLSS), `ultra quality`, `quality`, `balanced`, `performance` or `ultra performance`.
+## Problemas comuns
 
-For Series S DLAA, select an output resolution up to 2560×1440, then choose DLSS and Native / DLAA. Auto works if it selects DLSS. Native mode is experimental on Series S and falls back to Quality if the memory checks fail.
+| Sintoma | O que fazer |
+|---|---|
+| "Falta a pasta shader-replace" | Extraia o zip inteiro numa pasta só (não só os .exe). |
+| O jogo não abre: Direct3D 12 / enhanced barriers | Atualize o driver de vídeo e instale o Agility SDK em **Sistema → Runtimes**. |
+| Travadas na primeira vez em cada lugar | Normal até o cache aquecer. Rode **Preparar agora** (modo Completo) depois de trocar o driver ou atualizar. |
+| FPS demora para subir no começo | Ligue o Modo de Desenvolvedor do Windows (a recompilação de fundo do driver só pode ser desligada com ele). |
+| Textura com ruído por um instante | `texturas_sem_zerar = nao` no `opcoes.ini`. |
+| Textura errada ou piscando | `heap_paralelo = nao`; se continuar, `heap_direto = nao`. |
+| Travou ao carregar | `nucleo_traducao = nao`; se continuar, `nucleo_envio = nao` (volta ao envio na thread do jogo). Mande o log. |
+| Fps pior depois de mexer em muita coisa | **RyujinXVI → Opções do núcleo → Padrão + perfil deste PC**. |
+| O launcher não acha atualização | A versão precisa ter sido publicada com `PUBLICAR-NO-GITHUB.cmd` (o endereço do repositório vai gravado nela). |
 
-On either profile, DLSS at 1920×1080 uses 1920×1080 for DLAA, 1280×720 for Quality and 960×544 for Performance. Scaled modes round to whole 16-pixel tiles to keep reflection buffers aligned. The launcher shows the expected input size beside each mode. Press F9 to see the game’s actual render and output sizes. The separate DLSS model preset changes how DLSS processes the image.
+Ajuda rápida: [Discord do RyujinXVI](https://discord.gg/z4JXVuchn3). Bugs: [issues](https://github.com/SEU_USUARIO/RyujinXVI/issues) com o formulário (pede o log e o perfil).
 
-Choose **Performance overlay size** in **Graphics** or **F10 → Picture** to resize the F9 panel from 75% to 200%. The panel shrinks to fit smaller windows. The default is 100%. An explicit `LARP_PANEL_SCALE` value such as `125%` overrides the saved size.
+## Créditos e licença
 
-**XeSS frame generation** — Install **Intel XeSS** under **Runtimes**, set **Frame generation** to **2x**, then select **XeSS** as the **Frame generator** on NVIDIA or AMD. Restart the game. You can keep DLSS as your upscaler. This selects Intel’s swap chain and skips MFG Unlocker. It does not load a separate XeSS engine from an external SM86 pack.
+- **VODKA** (por skuza e contribuidores, GPL-3.0): o motor sobre o qual o RyujinXVI é feito — [github.com/skuza-oss/vodka](https://github.com/skuza-oss/vodka). O README original está em [`docs/VODKA-UPSTREAM-README.md`](docs/VODKA-UPSTREAM-README.md) e o histórico do VODKA na parte de baixo do [`CHANGELOG.md`](CHANGELOG.md).
+- **larp / LarpCity**: a camada de compatibilidade da qual o VODKA é fork.
+- Bibliotecas de terceiros: ver `third-party/`, `licenses/` e os `Cargo.toml`.
+- **RyujinXVI**: núcleo 7.0–10.1.2, launcher, perfis por hardware, ferramentas e documentação.
 
-FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
+Licença: **GPL-3.0-or-later** ([`LICENSE`](LICENSE)), a mesma do VODKA. Quem distribuir uma versão modificada precisa publicar o código dela.
 
-### PC Setup
+---
 
-The launcher's **PC Setup** page checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
+## In English
 
-### Mods
+**RyujinXVI** is a Windows compatibility port that runs the Xbox Series title `7952987A` from **your own copy**. It is built on the **VODKA 0.7.3** engine (a fork of the `larp` Xbox Series → Direct3D 12 layer) and adds a rewritten, measured submission and translation core (versions 7.0–10.1.2), its own launcher (automatic updates from GitHub with rollback, every in-game and core setting, shader preparation, PGO builds), and **hardware profiles** that detect the CPU (vendor, model letters, fast/efficient cores, caches, CCDs), GPU, memory and Windows settings and tune threads, memory and GPU options per PC. No game files are included; the project is not affiliated with the game's developer or publisher, Microsoft, NVIDIA, AMD, Intel or the Ryujinx emulator.
 
-Open **Mods** in the launcher and select **Open folder**. Copy trusted `.dll` or `.asi` files directly into the `mods` folder beside `vodka.exe`. Return to the launcher to refresh the list. Mods can access your files and run code on your PC.
+**Install:** download `RyujinXVI-win64.zip` from the latest release, check its SHA-256 against `SHA256SUMS.txt`, extract it to its own folder, run `RyujinXVI.exe`, choose the game folder or `game_scarlett_master.exe`, install the recommended runtimes under **System**, then on the **RyujinXVI** tab click **Apply this PC's profile** and **Prepare and play**.
 
-Close the game before switching mods on or off. The next launch uses the enabled files. Check **Console** for load errors. The optional extra folder is searched first. Duplicate names can be skipped, and ViceHook manages nearby ASI files.
+**Performance** (reference PC: i5-13400F, RTX 3060 12 GB, 24 GB RAM; CPU-bound, compared by draw calls per frame): in heavy scenes (4,500–8,000 draws) official VODKA ran at 15–18 fps and RyujinXVI at 21–24 fps (about +30%); light scenes (1,500–3,000 draws) reach ~34 fps before frame generation. See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
-**Native mods** and **VISE** are separate. Disabling native mods leaves VISE active. If VISE is installed, manage its loader, plugins and scripts in its own section. Luau scripts need `vise-luau.asi`. The launcher leaves conflicting files alone.
-
-For command-line use, `LARP_MODS_DIR` adds a search folder and `LARP_NO_MODS=1` disables native mods. Native loading is based on LarpCity.
-
-### Ultrawide (built-in VI-Ultrawide)
-
-Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`) to play at your monitor's own resolution: 21:9, 32:9 or any other shape, with the HUD and menus laid out for it and the loading art fitted. It is [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) by **outcome**, built into `vodka.exe` (no `dxgi.dll` needed). Its options (a fixed `res_x`/`res_y` instead of the monitor's, `fov_scale`, `hud_scale`, `disable_upscaling`, ...) are in `ultrawide\uw-options.ini` beside `vodka.exe`, created on the first start with it on. Off by default; 16:9 players need nothing.
-
-**Ultrawide and 16:10 monitors** — Choose **3440×1440** or a 16:10 size under **Resolution**, or set `LARP_RESOLUTION` to a preset such as `3440x1440`. These presets use VI-Ultrawide’s resolution, aspect ratio and UI fixes automatically, even with the Ultrawide toggle off. They ignore `uw-options.ini`. To return to a standard mode, turn off Ultrawide and choose Default or a 16:9 resolution.
-
-### Native PC Keyboard & Mouse Controls
-
-VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boat/aircraft controls, surgical native RAGE actions (`H` headlights, `G` quick throw/detonate, `X` swap camera shoulder, `Ctrl` underwater dive, `RMB` drive-by aim without braking, scroll-wheel weapon switching, 0 ms minigame right-stick detection), PC keyboard key-cap / PlayStation button prompts, and a live in-game **`F10 → Controls`** editor (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later).
-
-Keep your current controller scheme. With the default keyboard bindings, use **Shift** to run, **Space** to jump or use the handbrake, **Ctrl** to crouch or lean, **N** for the horn, and **Enter** to confirm menus. For automatic repeated taps, assign **Shift** to **Auto-Sprint Key** and choose **Tap A** under **Sprint Mode**. To mute controller feedback, set **Vibration & Haptics Strength** to **0** in the game's controller settings.
-
-**Partial trigger pressure** — For a minigame that needs a steady trigger, hold **U** for LT or **O** for RT. Each starts at 50%. For a single-trigger prompt, a vehicle interaction, or a minigame that doesn't detect these keys, hold **Alt** as well (the default **RightStickMouse** modifier).
-
-| Hold | Decrease | Increase |
-| --- | --- | --- |
-| **U** for LT | **7** | **8** |
-| **O** for RT | **9** | **0** |
-
-Use the top row of number keys. Release the number to keep that pressure, then release **U** or **O** to let go of the trigger. You can hold both triggers at different levels. For example, to steady engine RPM, hold **Alt + O**, tap **9** or **0** until the gauge is in range, then keep holding **Alt + O**. Existing key assignments take priority. In detected two-trigger minigames, the mouse buttons also raise pressure gradually while held and lower it on release.
-
-**Aircraft** — With keyboard driving enabled, pilots use **W/S** for throttle, **Shift/Ctrl** for pitch, **Q/E** for yaw and **G** for landing gear. Throttle follows the forward and back bindings. Choose two non-conflicting pitch keys under **Vehicles & Aircraft** to keep those keys on throttle. If either direction has no usable key, forward and back control pitch instead.
-
-- **Live hotkeys:** `F5` Force On-Foot toggle · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center (`auto` 1.5 s / `off` / `on`) · `[` / `]` live AimSensitivity · `F9` performance HUD · `F10` settings & live Controls · `Alt+Enter` borderless fullscreen toggle.
-
-### Post-Processing & Screen Effects
-
-In **Settings → Graphics → Post-Processing & Screen Effects** (also in `settings.ini` and the in-game `F10` menu), you can toggle:
-
-- **Motion Blur** (`motion_blur`) — camera and object motion blur.
-- **Depth of Field** (`depth_of_field` / `LARP_DEPTH_OF_FIELD=0`) — *experimental*; disables depth-of-field blur so everything stays in focus.
-- **Vignette** (`vignette` / `LARP_VIGNETTE=0`) — *experimental*; disables final-pass corner darkening (re-translates only the ~13 composite shaders on next launch).
-- **Aim & Speed Vignette** (`aim_vignette` / `LARP_AIM_VIGNETTE=0`) — *experimental, build 1.0.2.1*; disables the extra dark vignette and exposure shift while aiming or driving fast.
-- **Dark Screen Edges** (`dark_edges` / `LARP_DARK_EDGES=0`) — *experimental, partial*; disables the dark top/bottom/side screen gradients in both the composite and local-exposure grid.
-- **Heat Haze** (`heat_haze` / `LARP_HEAT_HAZE=0`) — *experimental*; takes the built-in zero-heat-haze skip path in `PS_EarlyComposite_HeatHaze_*` and `CS_*ApplyDiffusionInScattering_HeatHaze`, removing heat shimmer distortion while keeping sky and atmospheric scattering intact.
-
-All five shader/hook toggles default to **On** (leaving the title's look and full shader cache untouched until toggled off).
-
-## Performance
-
-Measured on an **RTX 3070 8 GB** + **Ryzen 5 7600 (6C/12T)**, Xbox Series S preset, **1920×1080**, **DLSS Quality (Preset K)**, **Hardware Ray Tracing ON**, **Native / Frame Generation OFF**, 8 subrender workers, warm caches:
-
-### VODKA v0.4.0 vs LarpCity `v1.2.6-rc.2` (Back-to-Back Warm Runs, `-NoCardTimes`)
-
-| Benchmark | **VODKA v0.4.0** | LarpCity `v1.2.6-rc.2` (`06c7b857`) | Gain |
-| --- | ---: | ---: | ---: |
-| **City — Median (120 s open world)** | **`30.4 fps`** (`33.0 ms`) | `25.4 fps` (`39.4 ms`) | **+19.7%** (`+5.0 fps` / `-6.4 ms`) |
-| **City — Matched Draws (`8.4k–9.1k`)** | **`29.8 fps`** | `26.0 fps` | **+14.6%** (`+3.8 fps`) |
-| **City — 1% Low (p99 frametime)** | **`23.4 fps`** (`42.8 ms`) | `20.4 fps` (`49.1 ms`) | **+14.7%** (`+3.0 fps`) |
-| **City — CPU Frame Prep** | **`3.9 ms`** | `6.3 ms` | **-38.1%** (`-2.4 ms`) |
-| **Prologue — Median (best of 2 `rc.2`)** | **`47.0 fps`** | `43.2 fps` | **+8.8%** (`+3.8 fps`) |
-| **Prologue — 1% Low (p99 frametime)** | **`36.2 fps`** | `33.0 fps` | **+9.7%** (`+3.2 fps`) |
-| **Prologue — Peak VRAM** | **`6,122 MB`** | `6,414 MB` | **-292 MB** |
-
-### Deterministic Prologue Cutscene (Historical Progression, `-NoCardTimes`)
-
-| Metric / Draw Band | Original `cnf` v2 (`ce75e9b`) | **VODKA v0.2.2** | **VODKA v0.3.0 (Fat LTO + PGO)** | Gain vs `cnf` v2 |
-| --- | --- | --- | --- | --- |
-| **Overall Median FPS** | `40.20 fps` (`25.60 ms`) | `49.70 fps` (`20.10 ms`) | **`49.70 fps`** (`20.10 ms`) | **+23.6%** (`-5.50 ms`) |
-| **Overall Mean FPS** | `36.34 fps` | `45.59 fps` | **`47.11 fps`** | **+29.6%** |
-| **500–2000 draws** (interior / close-ups) | `43.80 fps` (`23.90 ms`) | `52.50 fps` (`19.10 ms`) | **`55.20 fps`** (`18.10 ms`) | **+26.0%** (`-5.80 ms`) |
-| **3000–4500 draws** (heavy outdoor / water) | `27.60 fps` (`36.20 ms`) | `35.90 fps` (`27.80 ms`) | **`38.60 fps`** | **+39.9%** |
-| **4500–7000 draws** (peak complexity) | `31.50 fps` (`31.70 ms`) | `35.90 fps` (`27.80 ms`) | **`36.90 fps`** | **+17.1%** |
-| **Time to World Entry** | `60.5 s` | `52.4 s` | **`42.4 s`** | **-29.9%** (`-18.1 s`) |
-| **Peak VRAM** | `7511 MB` | `7428 MB` | **`6415 MB`** | **-1096 MB** |
-
-### Apples-to-Apples Same-Path `v0.2.2` → `v0.3.0` Progression (`LARP_CARD_TIMES=1`, `-Fast`)
-
-| Build (same binary path & warm cache) | Overall Median | Mean | 1% Low | CPU Prep Median | `500–2000` draws | `3000–4500` draws |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **VODKA v0.2.2** baseline | `38.70 fps` (`26.00 ms`) | `39.67 fps` | `25.40 fps` | `6.20 ms` | `49.50 fps` (`22.00 ms`) | `30.20 fps` |
-| **VODKA v0.3.0 (Fat LTO + PGO)** | **`50.00 fps`** (`20.00 ms`) | **`47.14 fps`** | **`33.40 fps`** | **`3.00 ms`** | **`55.70 fps`** (`18.40 ms`) | **`37.60 fps`** |
-| **Net `v0.3.0` Gain vs `v0.2.2`** | **+11.30 FPS (+29.2%)** | **+7.47 FPS** | **+8.00 FPS (+31.5%)** | **-3.20 ms (>2×)** | **+6.20 FPS (-3.60 ms)** | **+7.40 FPS (+24.5%)** |
-
-### Open-World City Stress Test (`v0.3.0`, 15 s warmup + 120 s measurement, `-NoCardTimes`, 7000+ draws)
-
-- **Overall:** **`33.00 fps` median** (`30.30 ms`), **`32.96 fps` mean**, **`48.4 s` world entry**, **`5867 MB` peak VRAM** (with NVIDIA DXCache trimmer reclaiming up to **~3.0 GB** of system RAM working set and `sendprep` gaining up to **1.29 ms/frame** of CPU/GPU overlap).
-- **By draw band:** `3000–4500`: **`37.70 fps`** · `4500–7000`: **`33.10 fps`** · `7000+`: **`32.00 fps`** (`31.30 ms`).
-
-In addition to Sprints 1–8 (which cut D3D12 command-list submissions from **152.5 to 78 lists/frame** and stripped >28,000 static DXIL instructions while keeping bit-exact unfused `SV_Position` invariance), `v0.3.0` adds Fat LTO + Prologue/City PGO (`x86-64-v3`), `RaytraceVBuffer` release-counter removal & `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` across 81 compute RT shaders, VRAM `LiveSlab` + `PREFER_FAST_TRACE` DXR acceleration, lock-free descriptor & region hot paths, 8 GB VRAM size-segregated heaps + `ownedslab` + `placeline`, split `sendprep` submissions, the complete **Gimzzy v3.0.0** audio-crackling and RAM/VRAM leak fix pack, and `larp-shader` exact mesh output counts & native f16/interp fixes. See the [changelog](CHANGELOG.md) for full details.
-
-### Offline shader prewarming
-
-To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before launching (also integrated into the GUI launcher):
-
-```powershell
-.\vodka.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
-```
-
-Choose **Settings → Advanced → Shader preparation**. **Full** is the launcher default. **Balanced** prepares compute shaders and graphics shaders used in previous draws. **Fast** translates shaders without preparing pipelines. On the command line, use `--prepare-mode full`, `--prepare-mode balanced` or `--prepare-mode fast`. The CLI defaults to Fast. The existing `--pipelines` flag selects Full and cannot be combined with `--prepare-mode`.
-
-## Diagnosing long frames
-
-For a repeatable GPU crash, enable **Settings → Advanced → GPU crash details** before launching again. This adds diagnostic overhead. Turn it off after collecting the log. Command-line users can set `LARP_D3D12_DRED=hw` for hardware breadcrumbs on supported devices.
-
-Keep the shader cache when updating. The first launch can take longer while VODKA refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.
-
-The log reports frame intervals of 65 ms or more after startup. Search for `hitch: frame interval` and `DLSS frame generation: paused`. Times are in milliseconds. The preparation, wait and presentation counters can overlap, so adding them can overstate the delay.
-
-Each hitch report shows the time and volume of data copied from the game's memory during preparation (`copies_ms`, `copies_mb`). `copyback_ms` measures time spent comparing and copying results back, and `copyback_mb` counts the data that changed. Both pairs measure activity between consecutive presents. Worker activity can cross frame boundaries, so compare several reports from the same view before attributing a slowdown to copying or streaming.
-
-Optional environment variables for troubleshooting are listed below. Restart the game after changing one.
-
-| Variable | Effect |
-| --- | --- |
-| `LARP_HITCH_MS=100` | Log frames of 100 ms or longer. Set to `0` to disable these reports. |
-| `LARP_HOST_RAM_FLOOR_MB=768` | Skip new optional GPU copies when free system memory drops below 768 MiB. Off by default. Host copies may take more memory and run slower. |
-| `LARP_THIN_PRIORITY=normal` | Restore the previous translator thread priority and Windows power policy. |
-| `LARP_BG_ECORES=0` | Disable background efficiency-core placement on hybrid CPUs. |
-| `LARP_ADAPTIVE_MIP_LIMITS=1` | Experimental. Allow up to four times as many texture requests per frame after two slow frames. Keeps the game's page budget and returns to normal under RAM or VRAM pressure. Off by default. |
-| `LARP_IN_WORLD_PIPELINE_WORKERS=2` | Limit pipeline workers after startup to two, capped by the startup worker count. |
-| `LARP_LAZY_PIPELINES=1` | Skip replay of the full pipeline list. Compute, bake, cull and previously used graphics pipelines still load at startup. Leave Lazy Pipeline Compilation off for the smoothest first visit to a scene. |
-| `LARP_PIPELINE_BANNER=startup` | Show compilation progress only during startup. The launcher's hide option still takes precedence. |
-| `LARP_KEEP_GRAPHICS_PIPELINES=base` | Keep extra base pipelines in RAM. `all` adds quad variants. Both can increase startup time and memory use. Extra retention stops below 4 GiB of physical or commit headroom. Leave unset for selective preloading. |
-| `LARP_RR_PREWARM_SR=0` | Skip early creation of the fallback upscaler on high-memory GPUs. |
-| `LARP_DLSS_KEEP_SR=0` | Release Super Resolution while Ray Reconstruction is active to conserve VRAM. A transition can take longer. |
-
-Scheduling, pipeline retention and long-frame diagnostics incorporate work from [recompdev/Tequila v0.1.0](https://github.com/recompdev/tequila/tree/b1bafc74a939a183e36f98b175cb277c15a50b1f) under the GNU GPL.
-
-## Build from source
-
-Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK, and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. Set `DXC` to select a specific compiler. The launcher also needs Node.js 24, pnpm 11 and WebView2. Install NSIS for the Windows installer.
-
-Run checks from the repository root in PowerShell. The launcher check installs the locked dependencies and builds the web UI before compiling the Tauri tests. These checks do not require game files.
-
-```powershell
-.\scripts\check.ps1                   # Runtime and launcher
-.\scripts\check.ps1 -Scope Runtime    # Runtime only
-.\scripts\check.ps1 -Scope Launcher   # Launcher only
-.\scripts\tests\build-release.ps1     # Temporary packaging fixtures
-```
-
-Keep `shader-replace` beside `vodka.exe` when moving a build. If you use a custom Cargo target directory, build with that directory selected to stage the matching shaders. You can also point `LARP_SHADER_REPLACE` to an existing compiled shader folder.
-
-Keep Cargo build outputs separate for each checkout. Sharing a target directory between checkouts can reuse stale binaries. Cargo's registry cache can still be shared. Replacement shaders compile with up to four DXC workers. Use `cargo build -j 1` to compile them serially.
-
-To package a clean checkout, run the release script. For a local test build with uncommitted changes, pass `-AllowDirty`.
-
-```powershell
-.\scripts\build-release.ps1
-```
-
-The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and bundles it with `vodka-launcher.exe` and the replacement shaders. It writes the portable folder, ZIP, installer and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
-
-## License and credits
-
-VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
-
-- **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
-- **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
-- **[@frizzynero](https://github.com/nerofrizzy)** (GitHub nerofrizzy) contributed the ideas and implementation behind the shader cache write fallback and opt-in sun-shadow tile packing adapted from [Whiskey v0.1.1](https://github.com/nerofrizzy/Whiskey/releases/tag/v0.1.1).
-- **[oVolkra](https://github.com/skuza-oss/vodka/pull/991)** corrected the layout of 3D texture mip levels across depth blocks in VODKA and [LarpCity](https://github.com/larpcity/larp/pull/4123).
-- **[wh0am-i](https://github.com/skuza-oss/vodka/pull/1314)** contributed the design for retaining warm pipeline lists across configurations.
-- **[borxR](https://github.com/skuza-oss/vodka/pull/1324)** contributed save read size checks.
-- **[YCX81](https://github.com/skuza-oss/vodka/pull/1327)** contributed launcher diagnostics for fatal missing imports.
-- **[CreativeNa](https://github.com/skuza-oss/vodka/issues/1323)** reported a compiler compatibility problem in two replacement shaders.
-- **[VGLALALA](https://github.com/VGLALALA/vodka-rdna/pull/63)** identified five pixel shaders for the optional Radeon discard workaround.
-- **[geektechniquestudios](https://github.com/larpcity/larp/pull/2998)** developed the fog tile bounds fix, ported to VODKA by **[rinsrevenge](https://github.com/skuza-oss/vodka/pull/404)**.
-- **Darner**, by TrustNo1 and contributors, provided mouse and keyboard bindings, 1:1 mouse look, map and menu hooks, and post-processing shader/hook strips (`depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`, originally by way of VIda and ZiZc3's VI-Patch) ported from `v2026.12.04.01`. Darner also provided the benchmark baseline. [Darner](https://git.gtahub.st/TrustNo1/Darner).
-- **larp (CNF build)** and its contributors provided the direct source base for this fork. [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6).
-- **Community Enhanced larp** (`gamingwithhomie/larp`) and its contributors provided several ported correctness, stability, performance, and screen-effect toggles (save recovery, indirect-record validation, BC7 dictionary decoding, GPU buffer sync/readback, `Wait32BitValueX` mask, Chapter 1 hang fix, upload deduplication, VRAM/RT/query optimizations, and PR #591 screen-effect wiring). [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp).
-- **VI-Ultrawide**, by outcome, provides ultrawide and any-resolution support with a scaled HUD (v0.1.9, built in as `crates/larp-ultrawide`). [outcome/VI-Ultrawide](https://github.com/outcome/VI-Ultrawide).
-- **Universal MFG-Unlocker** (`dashdogy/MFG-Unlocker`), downloaded on demand with pinned SHA-256 verification by the launcher and `scripts/get-runtimes.ps1`, unlocks native Streamline DLSS Frame Generation on RTX 20/30/40 GPUs. [dashdogy/MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker).
-- **OceanDrive**, by SpaYco and contributors (GPL-3.0), provided async depth-tested geometry / depth-only / shadow / quad-mask PSO compilation, slow PSO stall diagnostics, Series S native TAAU upscaler fallback, and automatic NVIDIA shader-heap profile setup. [OceanDrive](https://oceanport.site/SpaYco/OceanDrive).
-- **Upstream `larpcity/larp`** contributors (GPL-3.0-or-later) provided dozens of ported CPU/GPU/DXR/shader/correctness improvements integrated across `v0.3.0`–`v0.4.0` (including `#930`, `#1017`, `#1092`, `#1127`, `#1140`, `#1400`, `#1403`, `#1418`, `#1432`, `#1436`, `#1437`, `#1444`, `#1447`, `#1459`, `#1465`, `#1477`, `#1526`, `#1549`, `#1585`, `#1640`, `#1679`, `#1684`, `#1700`, `#1712`, `#1713`, `#1716`, `#1717`, `#1719`, `#1735`, `#1755`, `#1769`, `#1774`, `#1818`, `#1820`, `#1837`, `#1860`, `#1864`, `#1874`, `#1965`, `#2458`, `#3096`, `#3121`, `#3145`, `#3251`, `#3531`). [larpcity/larp](https://github.com/larpcity/larp).
-- **GIMZZY** (`GimzzyLarpSrcV3.0.0`, GPL-3.0-or-later) provided the audio crackling fix suite (MMCSS `"Pro Audio"` + `THREAD_PRIORITY_TIME_CRITICAL`, x86_64 MXCSR FTZ+DAZ denormal flushing, 60 ms XMA decoded-ahead lead buffer, pooled XMA/Opus buffers, non-blocking refill, 50 ms dry-hold), RAM/VRAM leak & settle-hitch cures (`drivercache` NVIDIA DXCache working-set trimmer, `sweepfree`, `cardwait`, placed-view shape ring & descriptor normalization), GPU overlap/RT improvements (`sendprep`, `placeline`, `cullfirst`, `LARP_RT_FAST_TRACE`), and `larp-shader` passes (`meshexact`, `interphigh`, `f16native`).
-- **DropItLikeItsHot** (`RicerBoy/DropItLikeItsHot`, GPL-3.0-or-later), **MiniXS** (`Androtim/MiniXS`, GPL-3.0-or-later), and **Boxon** (`CaullenOmdahl/Boxon`, GPL-3.0-or-later) provided `LARP_FILLED_LEVELS` (`#764`), the `descriptor::remake` / `with_host_or_pending` fixes (`#469`/`#471`), 64-way address-striped `watch.rs` + 4 KiB dirty tracking + 2 MiB `cold_skip` + hybrid `frame.rs` spin-sleep + dynamic MMCSS `"Games"` worker boost (`MiniXS #482`).
+**Build:** `ferramentas\compilar.cmd`, `ferramentas\compilar-pgo.cmd`, and `PUBLICAR-NO-GITHUB.cmd` to push and publish a release. The launcher UI follows the Windows language; the RyujinXVI tab is in Portuguese or English. Community: [Discord](https://discord.gg/z4JXVuchn3).

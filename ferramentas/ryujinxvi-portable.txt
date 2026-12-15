@@ -1,0 +1,4 @@
+RyujinXVI - instalacao portatil.
+Com este arquivo ao lado do RyujinXVI.exe, as configuracoes do launcher (launcher-config.json),
+as opcoes do nucleo (opcoes.ini) e os logs ficam nesta pasta. Os saves e o settings.ini do jogo
+ficam em %LOCALAPPDATA%\RyujinXVI\dados (ou na pasta escolhida em Configuracoes > Pastas).
