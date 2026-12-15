@@ -1802,6 +1802,32 @@ pub(super) fn priority() -> i32 {
     priority_mode().peak_priority()
 }
 
+/// 9.1.1: quanto uma tradutora sem trabalho gira antes de dormir (`LARP_THIN_SPIN_US`, 0 = nada).
+fn spin_us() -> u64 {
+    static N: OnceLock<u64> = OnceLock::new();
+    *N.get_or_init(|| {
+        let n = std::env::var("LARP_THIN_SPIN_US").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0).min(500);
+        if n > 0 {
+            tracing::info!("9.1.1: tradutoras sem trabalho giram {n} us antes de dormir (LARP_THIN_SPIN_US)");
+        }
+        n
+    })
+}
+static SPINS: AtomicU64 = AtomicU64::new(0);
+static SPIN_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// 9.1.1: giros das tradutoras e quantos acharam trabalho (desde o ultimo).
+pub(crate) fn spin_report() -> Option<String> {
+    let spins = SPINS.swap(0, Relaxed);
+    let hits = SPIN_HITS.swap(0, Relaxed);
+    (spins > 0).then(|| {
+        format!(
+            "9.1.1 tradutoras girando antes de dormir: {spins} vezes, {hits} acharam trabalho sem dormir ({:.0}%)",
+            hits as f64 * 100.0 / spins as f64
+        )
+    })
+}
+
 fn start() {
     let n = threads();
     let prio_mode = priority_mode();
@@ -1810,6 +1836,7 @@ fn start() {
     for i in 0..n {
         let worker = move || {
             TRANSLATOR.set(true);
+            crate::cpuaudit::mark(crate::cpuaudit::Class::Translator);
             let slot = i.min(MOST_THREADS - 1);
             SHARD.set(slot);
             if fast_cores {
@@ -1840,10 +1867,34 @@ fn start() {
                         WORKER_SLOTS[slot].ensure_normal();
                         ready = held(&READY);
                     }
+                    let mut spun = false;
                     loop {
                         if let Some(r) = take_ready(&mut ready.queue, SUBMITTING.load(Acquire) != 0, by_size) {
                             break r;
                         }
+                        // 9.1.1: antes de dormir, gira um pouco (LARP_THIN_SPIN_US) olhando a fila.
+                        // Enquanto gira ela nao conta como livre: quem entrega trabalho nao precisa
+                        // acorda-la (sem a chamada ao sistema na thread do jogo) e ela pega o
+                        // trabalho sem a demora de acordar (dezenas de us no Windows).
+                        if !spun && spin_us() > 0 {
+                            spun = true;
+                            drop(ready);
+                            let until = std::time::Instant::now() + std::time::Duration::from_micros(spin_us());
+                            let mut seen = false;
+                            while !seen && std::time::Instant::now() < until {
+                                for _ in 0..32 {
+                                    std::hint::spin_loop();
+                                }
+                                seen = READY.try_lock().is_ok_and(|r| !r.queue.is_empty());
+                            }
+                            SPINS.fetch_add(1, Relaxed);
+                            if seen {
+                                SPIN_HITS.fetch_add(1, Relaxed);
+                            }
+                            ready = held(&READY);
+                            continue;
+                        }
+                        spun = false;
                         ready.idle += 1;
                         ready = WORK.wait(ready).unwrap_or_else(|e| e.into_inner());
                         ready.idle -= 1;
@@ -4414,6 +4465,9 @@ fn split_report(now: std::time::Instant) {
         None => *last = Some((now, splits, prefix)),
         Some((at, s0, p0)) if now.saturating_duration_since(at) >= std::time::Duration::from_secs(10) => {
             if let Some(line) = core_report() {
+                tracing::info!("{line}");
+            }
+            if let Some(line) = spin_report() {
                 tracing::info!("{line}");
             }
             let lf = LEVEL_FRAMES.each_ref().map(|c| c.swap(0, Relaxed));

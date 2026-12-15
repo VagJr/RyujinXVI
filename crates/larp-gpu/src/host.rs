@@ -16077,6 +16077,10 @@ impl Meter {
             if let Some(line) = crate::resource::made_line() {
                 tracing::info!("{line}");
             }
+            // 9.1.1: CPU por thread, por classe (a cada ~10 s).
+            if let Some(line) = crate::cpuaudit::report() {
+                tracing::info!("{line}");
+            }
             if picked_ms >= 0.5 {
                 tracing::info!(
                     "passe das vistas de buffer do heap (as outras tradutoras esperam por ele): {picked:.1} por quadro, \

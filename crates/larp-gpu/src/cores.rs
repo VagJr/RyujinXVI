@@ -182,17 +182,32 @@ fn raise(level: i32) {
     let _ = sets;
 }
 
+thread_local! {
+    /// 9.1.1: esta thread ja se marcou na auditoria de CPU.
+    static AUDITED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+fn audit(class: crate::cpuaudit::Class, bit: u8) {
+    if AUDITED.get() & bit == 0 {
+        AUDITED.set(AUDITED.get() | bit);
+        crate::cpuaudit::mark(class);
+    }
+}
+
 /// The title's thread that submits its lists: the frame waits for it.
 pub fn title_submitter() {
+    audit(crate::cpuaudit::Class::Submitter, 1);
     raise(2);
 }
 
 /// A title thread that records lists (begins one).
 pub fn title_recorder() {
+    audit(crate::cpuaudit::Class::Recorder, 2);
     raise(1);
 }
 
 /// One of the layer's frame threads (relay, lander, refresh workers, ...).
 pub fn frame_thread() {
+    audit(crate::cpuaudit::Class::Frame, 4);
     raise(1);
 }

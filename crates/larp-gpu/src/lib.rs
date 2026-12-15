@@ -17,6 +17,7 @@
 
 mod submitzones;
 pub mod cores;
+pub mod cpuaudit;
 mod submitahead;
 mod driverline;
 pub mod framewaits;
