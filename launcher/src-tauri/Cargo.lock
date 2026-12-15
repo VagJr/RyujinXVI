@@ -2002,28 +2002,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "larp-launcher"
-version = "0.7.3"
-dependencies = [
- "anyhow",
- "quick-xml",
- "regex",
- "reqwest 0.12.28",
- "rustix",
- "same-file",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-single-instance",
- "tempfile",
- "windows 0.61.3",
- "zip",
-]
-
-[[package]]
 name = "libappindicator"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3108,6 +3086,28 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "ryujinxvi-launcher"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "quick-xml",
+ "regex",
+ "reqwest 0.12.28",
+ "rustix",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-single-instance",
+ "tempfile",
+ "windows 0.61.3",
+ "zip",
+]
 
 [[package]]
 name = "same-file"

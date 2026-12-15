@@ -166,7 +166,7 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: "ember".into(),
+            preset: "ryujin".into(),
             colors: Default::default(),
         }
     }
@@ -366,7 +366,7 @@ impl Config {
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "zinc" | "chalk"
+                "ryujin" | "ember" | "obsidian" | "paper" | "zinc" | "chalk"
             ),
             "Unknown theme"
         );
@@ -427,16 +427,17 @@ pub fn validate_runner_target(path: &Path) -> Result<()> {
 
 fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
     const LAUNCHER: &str =
-        "That is the launcher itself. Check the VODKA core in Settings → Folders.";
+        "That is the launcher itself. Check the RyujinXVI core in Settings → Folders.";
     for candidate in std::iter::once(path).chain(resolved) {
         if let Some(name) = candidate.file_name() {
             ensure!(
                 !name.eq_ignore_ascii_case(GAME_EXE),
-                "Check the VODKA core in Settings → Folders."
+                "Check the RyujinXVI core in Settings → Folders."
             );
             ensure!(
-                !name.eq_ignore_ascii_case("vodka-launcher.exe")
-                    && !name.eq_ignore_ascii_case("larp-launcher.exe"),
+                !name.eq_ignore_ascii_case("RyujinXVI.exe")
+                    && !name.eq_ignore_ascii_case("larp-launcher.exe")
+                    && !name.eq_ignore_ascii_case("ryujinxvi-launcher.exe"),
                 LAUNCHER
             );
         }
@@ -463,7 +464,7 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Check the VODKA core in Settings → Folders."
+                "Check the RyujinXVI core in Settings → Folders."
             );
             validate_runner_target(path)?;
         }
@@ -537,7 +538,7 @@ mod tests {
     fn runner_check_uses_both_selected_and_resolved_names() {
         let alias = Path::new("custom-runner.exe");
         let game = Path::new(GAME_EXE);
-        let launcher = Path::new("VODKA-Launcher.exe");
+        let launcher = Path::new("RyujinXVI-Launcher.exe");
         assert!(check_runner_names(alias, Some(game)).is_err());
         assert!(check_runner_names(game, Some(alias)).is_err());
         assert!(check_runner_names(alias, Some(launcher)).is_err());

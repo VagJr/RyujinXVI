@@ -2,7 +2,7 @@ use super::*;
 
 /// Warns in Logs before Play / Prepare Shaders when foreign
 /// files (such as Victory/ReVictory or LarpCity shader packs) are mixed into
-/// VODKA's `shader-replace/` folder.
+/// RyujinXVI's `shader-replace/` folder.
 pub(super) fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     let Some(dir) = crate::pcsetup::resolve_shader_replace_dir(config, root) else {
         return;
@@ -144,7 +144,10 @@ impl Runner {
         };
         let runner = self.clone();
         output.message(format!("Starting {}", kind.label()));
+        // RyujinXVI: the processor's power plan for the game, put back when it ends.
+        let energia = (kind == Kind::Play).then(crate::ryujinxvi::antes_de_jogar).flatten();
         thread::spawn(move || {
+            let _energia = energia;
             output.note(format!(
                 "{} • {}",
                 kind.label(),
@@ -330,7 +333,7 @@ impl Runner {
         if fallback {
             ensure!(
                 mode != "balanced",
-                "Balanced requires a newer VODKA core. Update or choose Fast or Full."
+                "Balanced requires a newer RyujinXVI core. Update or choose Fast or Full."
             );
         }
         Ok(fallback)

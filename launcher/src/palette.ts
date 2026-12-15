@@ -36,6 +36,29 @@ export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
 export const PALETTE_PRESETS: PalettePreset[] = [
   {
+    id: 'ryujin',
+    backendPreset: 'ryujin',
+    name: 'Ryujin',
+    tagline: 'RyujinXVI: abyssal sea, jade & dragon gold',
+    scheme: 'dark',
+    tokens: {
+      bg: '#070d0d',
+      'bg-elevated': '#0c1514',
+      surface: '#111d1c',
+      'surface-hover': '#192826',
+      border: '#1e2e2c',
+      'border-strong': '#334f4b',
+      fg: '#ecf5f2',
+      'fg-muted': '#9db3ad',
+      'fg-subtle': '#63807a',
+      accent: '#2fd6a3',
+      'accent-fg': '#03140e',
+      ok: '#5ee08f',
+      warn: '#f0b941',
+      danger: '#f2706b',
+    },
+  },
+  {
     id: 'ember',
     backendPreset: 'ember',
     name: 'Ember',
@@ -205,7 +228,7 @@ export function detectActivePreset(theme: Theme): PresetId {
   const found = PALETTE_PRESETS.find(
     preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
   )
-  return found ? found.id : 'ember'
+  return found ? found.id : 'ryujin'
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {
@@ -271,5 +294,5 @@ export function formatCssTokensSnippet(theme: Theme): string {
   const active = getPreset(detectActivePreset(theme))
   const resolved = resolveEffectiveTokens(theme)
   const lines = THEME_TOKENS.map(({ key }) => `  --${key}: ${resolved[key]};`)
-  return `/* VODKA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
+  return `/* RyujinXVI Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
 }

@@ -12867,7 +12867,7 @@ mod lasts_tests {
 }
 
 // ---------------------------------------------------------------------------
-// 7.8: a draw.rs e a do VODKA 0.7.3 (ligacoes promovidas, pool de VRAM de bind). 7.8.2: de
+// 7.8: a draw.rs e a do RyujinXVI 0.7.3 (ligacoes promovidas, pool de VRAM de bind). 7.8.2: de
 // volta da 7.x o atalho por lista do `heap_buffers`, os nomes de pipeline opcionais e a
 // medicao de 1 draw em 32; os motivos de tabela e o cache de layout seguem fora (zeros).
 

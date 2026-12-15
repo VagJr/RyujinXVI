@@ -1,0 +1,379 @@
+/* RyujinXVI page and identity. Colours come from the theme tokens, so the
+   page follows any palette; the Ryujin palette (jade + dragon gold) is the default. */
+
+.rx-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rx-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 55%),
+    radial-gradient(90% 120% at 100% 100%, color-mix(in srgb, var(--warn) 10%, transparent) 0%, transparent 60%),
+    var(--bg-elevated);
+}
+
+.rx-hero-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.rx-hero-title {
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: 28px;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: var(--fg);
+}
+
+.rx-hero-title span {
+  color: var(--accent);
+  margin-inline-start: 2px;
+}
+
+.rx-hero-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.rx-hero-actions,
+.rx-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rx-hero-actions .btn svg,
+.rx-row-actions .btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.btn.rx-discord {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.rx-card-body {
+  padding: 14px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rx-help {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--fg-muted);
+}
+
+.rx-badge {
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--fg-muted);
+}
+
+.rx-badge.ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 50%, var(--border));
+}
+
+.rx-badge.derived {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+}
+
+.rx-id {
+  font-size: 11.5px;
+  color: var(--accent);
+}
+
+.rx-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px 18px;
+}
+
+.rx-facts > div {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.rx-facts dt {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+
+.rx-facts dd {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.rx-class {
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.rx-warnings {
+  margin: 0;
+  padding: 10px 14px 10px 30px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
+  border-radius: var(--r);
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+
+.rx-recs summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.rx-table {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.rx-table th,
+.rx-table td {
+  text-align: start;
+  vertical-align: top;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.rx-table th {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+
+.rx-table td:last-child {
+  color: var(--fg-muted);
+}
+
+.rx-table code,
+.rx-op code {
+  font-size: 10.5px;
+  color: var(--fg-subtle);
+}
+
+.rx-table tr.rx-diff td:nth-child(3) {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.rx-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.rx-preset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  text-align: start;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.rx-preset:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.rx-preset small {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fg-muted);
+}
+
+.rx-preset em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.rx-group h3 {
+  margin: 6px 0 4px;
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.rx-op.rx-changed .setting-label::after {
+  content: " •";
+  color: var(--warn);
+}
+
+.rx-tag {
+  font-size: 9.5px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--accent-fg);
+  background: var(--accent);
+  vertical-align: 1px;
+}
+
+.rx-num-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rx-num-wrap span {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.rx-num {
+  width: 96px;
+}
+
+.rx-saved {
+  font-size: 11.5px;
+  color: var(--ok);
+}
+
+.rx-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.rx-radios {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.rx-radio {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.rx-radio:has(input:checked) {
+  border-color: var(--accent);
+}
+
+.rx-radio span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rx-radio small {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.rx-source {
+  display: flex;
+  gap: 8px;
+}
+
+.rx-source .input {
+  flex: 1;
+}
+
+.rx-build-state {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+/* Sidebar identity */
+.wordmark.rx-wordmark {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.rx-wordmark .rx-logo {
+  flex: none;
+  border-radius: 10px;
+}
+
+.rx-wordmark-text {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.rx-wordmark .wordmark-name {
+  font-style: normal;
+  font-stretch: 100%;
+  text-transform: none;
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+
+.rx-wordmark .wordmark-name span {
+  color: var(--accent);
+}
+
+.rail-link.discord {
+  --link-bg: color-mix(in srgb, var(--accent) 80%, #000);
+  --link-hi: var(--accent);
+  --link-fg: var(--accent-fg);
+}
+
+.rail-link.github {
+  --link-bg: var(--surface);
+  --link-hi: var(--surface-hover);
+  --link-fg: var(--fg);
+  border: 1px solid var(--border);
+}

@@ -12,6 +12,24 @@ import { invoke } from '@tauri-apps/api/core'
 
 const laterKey = 'vodka.updateLater'
 
+/** RyujinXVI: install updates on their own (default), ask first, or stay on this version. */
+export type UpdatePolicy = 'automatica' | 'perguntar' | 'fixar'
+
+function updatePolicy(): UpdatePolicy {
+  try {
+    const value = localStorage.getItem('rxvi.atualizacao')
+    if (value === 'perguntar' || value === 'fixar') return value
+  } catch { /* default */ }
+  return 'automatica'
+}
+
+function setUpdatePolicy(value: UpdatePolicy): void {
+  try { localStorage.setItem('rxvi.atualizacao', value) } catch { /* session only */ }
+  if (value === 'fixar' && state.updateInfo?.updateAvailable) state.dismissedVersion = state.updateInfo.latestVersion
+  if (value !== 'fixar' && state.dismissedVersion === state.updateInfo?.latestVersion) state.dismissedVersion = ''
+  drawUpdateUi()
+}
+
 function dismissUpdate(): void {
   const version = state.updateInfo?.latestVersion
   if (!version) return
@@ -33,8 +51,8 @@ function releaseSummary(info: UpdateInfo): string {
 
 function updateMenu(): string {
   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
-      aria-label="${tx('VODKA version')}"></button>
-    <div class="action-menu" popover id="update-menu" role="group" aria-label="${tx('VODKA update')}">
+      aria-label="${tx('RyujinXVI version')}"></button>
+    <div class="action-menu" popover id="update-menu" role="group" aria-label="${tx('RyujinXVI update')}">
       <p>${tx('Installed v{0}', state.boot.appVersion)}</p>
       ${state.boot.platform?.updateMode === 'manual' ? `
       <p>${tx('Download {0} and extract it into a new folder.', state.boot.platform.archive)}</p>
@@ -60,7 +78,7 @@ function drawUpdateUi(): void {
       : available ? t('Update v{0}', available.latestVersion) : t('Updates')
     rail.innerHTML = `<bdi dir="ltr" class="rail-update-ver">v${esc(version)}</bdi><span class="rail-update-label">${esc(label)}</span>
       ${available ? `<span class="compact-update">${icons.download}<bdi dir="ltr">v${esc(available.latestVersion)}</bdi></span>` : ''}`
-    rail.title = `VODKA v${version} · ${available ? t('Update v{0}', available.latestVersion) : label}`
+    rail.title = `RyujinXVI v${version} · ${available ? t('Update v{0}', available.latestVersion) : label}`
     rail.setAttribute('aria-label', rail.title)
   }
   const review = el<HTMLButtonElement>('menu-update')
@@ -89,7 +107,7 @@ function drawUpdateUi(): void {
       <div class="update-banner-head">
         ${icons.download}
         <div class="update-banner-copy">
-          <strong>${tx('VODKA {0} is available', available.latestVersion)}</strong>
+          <strong>${tx('RyujinXVI {0} is available', available.latestVersion)}</strong>
           <small>${esc(releaseSummary(available))}</small>
         </div>
         <div class="update-banner-actions">
@@ -146,8 +164,22 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       try { state.dismissedVersion = localStorage.getItem(laterKey) ?? '' } catch { /* session only */ }
     }
     if (manual) showCheckResult(info.updateAvailable
-      ? t('VODKA {0} is available', info.latestVersion)
+      ? t('RyujinXVI {0} is available', info.latestVersion)
       : t("You're up to date"))
+    // RyujinXVI: on the startup check the policy decides. Automatic installs
+    // as soon as nothing is running; "stay" hides the offer for this version.
+    if (!manual && info.updateAvailable) {
+      const policy = updatePolicy()
+      if (policy === 'fixar') state.dismissedVersion = info.latestVersion
+      // Not over a version the player put off with Later, nor under an open version picker.
+      else if (policy === 'automatica' && !updateBusy() && info.latestVersion !== state.dismissedVersion &&
+        !document.querySelector('dialog.version-picker')) {
+        setNotice(t('Updating…') + ' v' + info.latestVersion)
+        state.updateChecking = false
+        void installUpdate()
+        return
+      }
+    }
   } catch (error) {
     if (manual) showCheckResult(backendText(String(error)), true)
   } finally {
@@ -169,9 +201,9 @@ function showUpdate(): void {
   dialog.setAttribute('aria-labelledby', 'version-title')
   const size = info.assetSize ? ` · ${formatBytes(info.assetSize)}` : ''
   dialog.innerHTML = `
-    <h2 id="version-title">${tx('VODKA {0} is available', info.latestVersion)}${esc(size)}</h2>
+    <h2 id="version-title">${tx('RyujinXVI {0} is available', info.latestVersion)}${esc(size)}</h2>
     <p>${tx('Installed v{0}', info.currentVersion)}</p>
-    <p>${tx('VODKA will verify the download against the SHA-256 checksum from {0}.', info.source ?? 'GitHub')}</p>
+    <p>${tx('RyujinXVI will verify the download against the SHA-256 checksum from {0}.', info.source ?? 'GitHub')}</p>
     <div class="release-notes" tabindex="0" dir="auto">${esc(info.notes.trim() || info.releaseName)}</div>
     <p>${tx('Your settings, saves and shader cache are kept.')}</p>
     <div class="version-actions">
@@ -261,8 +293,8 @@ async function showPreviousVersions(): Promise<void> {
     next.onclick = () => {
       const version = picker.value
       if (!versions.some(v => v.latestVersion === version)) return
-      title.textContent = t('Install VODKA v{0}?', version)
-      status.textContent = t('This replaces VODKA and its launcher. Your game and saves stay in place. Older versions may ignore newer settings.')
+      title.textContent = t('Install RyujinXVI v{0}?', version)
+      status.textContent = t('This replaces RyujinXVI and its launcher. Your game and saves stay in place. Older versions may ignore newer settings.')
       picker.parentElement!.hidden = true
       next.textContent = t('Install and restart')
       cancel.focus()
@@ -270,6 +302,8 @@ async function showPreviousVersions(): Promise<void> {
         // A double-click on Roll back must not approve the replacement.
         if (!dialog.open || event.detail > 1) return
         dialog.close()
+        // Rolling back means staying there: no automatic update back to the latest.
+        setUpdatePolicy('fixar')
         void installUpdate('v' + version)
       }
     }
@@ -286,7 +320,7 @@ async function installUpdate(version?: string): Promise<void> {
     return
   }
   if (isBusyProcess()) {
-    setNotice(t('Stop VODKA before installing an update.'), true)
+    setNotice(t('Stop RyujinXVI before installing an update.'), true)
     return
   }
   if (state.runtimeBusy) {
@@ -307,4 +341,4 @@ async function installUpdate(version?: string): Promise<void> {
   }
 }
 
-export { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu }
+export { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, setUpdatePolicy, showPreviousVersions, showUpdate, updateLocksClose, updateMenu, updatePolicy }

@@ -15,7 +15,7 @@ fn rollback_version(tag: &str) -> Result<SemVer> {
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
             && version < parse_semver(CURRENT_VERSION).context("Invalid launcher version")?,
-        "Choose an older VODKA release from v{FIRST_PAIRED_BUILD} onward"
+        "Choose an older RyujinXVI release from v{FIRST_PAIRED_BUILD} onward"
     );
     Ok(version)
 }
@@ -36,7 +36,8 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
 
 fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
     let client = http_client(Duration::from_secs(20))?;
-    let mut request = client.get(format!("{}{suffix}", source.api()));
+    let api = source.api().with_context(|| format!("No {} configured", source.name()))?;
+    let mut request = client.get(format!("{api}{suffix}"));
     if source == Source::GitHub {
         request = request
             .header("Accept", "application/vnd.github+json")
@@ -166,7 +167,7 @@ pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
 // The checksum authenticates the ZIP against the release metadata. Check the
 // actual payload as well to catch mislabelled or mixed release artifacts.
 pub(super) fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
-    ensure!(exe.starts_with(b"MZ"), "Not a VODKA executable");
+    ensure!(exe.starts_with(b"MZ"), "Not a RyujinXVI executable");
     let mut stamp = None;
     for (offset, _) in exe.iter().enumerate().filter(|(_, b)| **b == b'V') {
         let Some(id) = exe[offset..]
@@ -182,12 +183,12 @@ pub(super) fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
         {
             ensure!(
                 stamp.is_none_or(|prev| prev == id),
-                "Conflicting VODKA build IDs"
+                "Conflicting RyujinXVI build IDs"
             );
             stamp = Some(id);
         }
     }
-    stamp.context("Missing VODKA build ID")
+    stamp.context("Missing RyujinXVI build ID")
 }
 
 // A suffix alone does not prove this is a self-update artifact. The runner

@@ -232,9 +232,9 @@ impl Look {
 }
 
 /// Theme palette for all in-game overlays (F9 performance HUD, F10 settings
-/// menu, and pipeline compilation banner). Mirrors the VODKA launcher's CSS
-/// design tokens (`launcher/src/theme.css`), defaulting to **Ember** (dark
-/// volcanic charcoal & orange) and overridable via `LARP_OVERLAY_THEME`.
+/// menu, and pipeline compilation banner). Mirrors the RyujinXVI launcher's CSS
+/// design tokens (`launcher/src/theme.css`), defaulting to **Ryujin** (deep
+/// abyssal sea, jade and dragon gold) and overridable via `LARP_OVERLAY_THEME`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverlayPalette {
     bg: [u8; 3],
@@ -268,6 +268,23 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 }
 
 impl OverlayPalette {
+    /// RyujinXVI's own identity: the sea dragon's abyss, jade scales and gold.
+    const RYUJIN: Self = Self {
+        bg: [0x07, 0x0d, 0x0d],
+        bg_elevated: [0x0c, 0x15, 0x14],
+        surface: [0x11, 0x1d, 0x1c],
+        surface_hover: [0x19, 0x28, 0x26],
+        border: [0x1e, 0x2e, 0x2c],
+        border_strong: [0x33, 0x4f, 0x4b],
+        fg: [0xec, 0xf5, 0xf2],
+        fg_muted: [0x9d, 0xb3, 0xad],
+        fg_subtle: [0x63, 0x80, 0x7a],
+        accent: [0x2f, 0xd6, 0xa3],
+        ok: [0x5e, 0xe0, 0x8f],
+        warn: [0xf0, 0xb9, 0x41],
+        danger: [0xf2, 0x70, 0x6b],
+    };
+
     const EMBER: Self = Self {
         bg: [0x0c, 0x0b, 0x0a],
         bg_elevated: [0x14, 0x12, 0x10],
@@ -366,6 +383,7 @@ impl OverlayPalette {
 
     fn from_preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "ryujin" | "ryujinxvi" => Some(Self::RYUJIN),
             "ember" => Some(Self::EMBER),
             "obsidian" => Some(Self::OBSIDIAN),
             "paper" => Some(Self::PAPER),
@@ -377,7 +395,7 @@ impl OverlayPalette {
     }
 
     fn parse(spec: &str) -> Self {
-        let mut p = Self::EMBER;
+        let mut p = Self::RYUJIN;
         for part in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             if let Some((key, val)) = part.split_once('=') {
                 if key.eq_ignore_ascii_case("preset") {
@@ -426,7 +444,7 @@ fn palette() -> &'static OverlayPalette {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(|s| OverlayPalette::parse(&s))
-            .unwrap_or(OverlayPalette::EMBER)
+            .unwrap_or(OverlayPalette::RYUJIN)
     })
 }
 
@@ -1151,7 +1169,8 @@ mod theme_tests {
         assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);
-        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::EMBER);
+        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::RYUJIN);
+        assert_eq!(OverlayPalette::parse("ryujin"), OverlayPalette::RYUJIN);
 
         let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
         assert_eq!(custom.bg, [0x10, 0x10, 0x10]);

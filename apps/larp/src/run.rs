@@ -275,6 +275,7 @@ pub fn run(
     larp_hle::runtime::use_console_timers();
     // 9.0: memoria fisica reservada para o emulador (LARP_RESERVE_MEMORY_GB).
     larp_hle::runtime::reserve_memory();
+    larp_gpu::marca::anunciar();
     // Every thread's stack when the title stops for good (the stall observer).
     larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
     #[cfg(feature = "diagnostics")]

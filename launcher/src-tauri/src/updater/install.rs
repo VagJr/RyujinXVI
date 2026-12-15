@@ -48,7 +48,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
         remaining -= bytes.len() as u64;
         if rel == Path::new("vodka.exe")
             || rel == Path::new("larp.exe")
-            || rel == Path::new("vodka-launcher.exe")
+            || rel == Path::new("RyujinXVI.exe")
         {
             ensure!(
                 !bytes.is_empty(),
@@ -56,7 +56,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
                 rel.display()
             );
         }
-        if rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new("RyujinXVI.exe") {
             launcher_bytes = Some(bytes);
         } else {
             if rel == Path::new("vodka.exe") {
@@ -75,7 +75,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
     );
     ensure!(
         !installed_vodka_exe || launcher_bytes.is_some(),
-        "Downloaded VODKA release is missing vodka-launcher.exe"
+        "Downloaded RyujinXVI release is missing RyujinXVI.exe"
     );
 
     // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
@@ -90,7 +90,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
     if let Some(tag) = rollback {
         ensure!(
             installed_vodka_exe && !paths.contains("larp.exe"),
-            "This release predates paired VODKA builds"
+            "This release predates paired RyujinXVI builds"
         );
         let launcher = launcher_bytes
             .as_deref()
@@ -297,7 +297,7 @@ impl<'a> Journal<'a> {
             let path = append_suffix(dest, ".old");
             ensure!(
                 metadata(&path)?.is_none(),
-                "A launcher backup already exists at {}. Close all VODKA windows, wait for the old launcher to exit, then reopen VODKA and retry.",
+                "A launcher backup already exists at {}. Close all RyujinXVI windows, wait for the old launcher to exit, then reopen RyujinXVI and retry.",
                 path.display()
             );
             path
@@ -418,7 +418,7 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
     ensure!(
         core.file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("vodka.exe")),
-        "Select the VODKA executable (vodka.exe)"
+        "Select the RyujinXVI executable (vodka.exe)"
     );
     crate::config::validate_path("larpExe", &core)?;
     let file = base.join("launcher-config.json");
@@ -428,7 +428,7 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
         // to first-run paths, potentially selecting the wrong game saves.
         ensure!(
             !bytes.starts_with(b"\xef\xbb\xbf"),
-            "Older launchers cannot read this configuration. Change and save a launcher setting, reopen VODKA, then retry the rollback."
+            "Older launchers cannot read this configuration. Change and save a launcher setting, reopen RyujinXVI, then retry the rollback."
         );
         let cfg: Config = serde_json::from_slice(&bytes)
             .with_context(|| format!("Reading {}", file.display()))?;
@@ -445,9 +445,9 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
     };
     ensure!(
         expected.is_absolute() && expected.canonicalize().ok() == Some(core.canonicalize()?),
-        "The VODKA path changed. Reopen the launcher before rolling back."
+        "The RyujinXVI path changed. Reopen the launcher before rolling back."
     );
-    Ok(core.parent().context("Missing VODKA directory")?.to_owned())
+    Ok(core.parent().context("Missing RyujinXVI directory")?.to_owned())
 }
 
 pub(super) fn apply(
@@ -472,7 +472,7 @@ pub(super) fn apply(
             let dest = root.join(rel);
             staged.push((stage(&dest, bytes)?, dest, bytes));
         }
-        let canonical = root.join("vodka-launcher.exe");
+        let canonical = root.join("RyujinXVI.exe");
         let mut launchers = Vec::new();
         let mut target = current;
         if let (Some(current), Some(bytes)) = (current, &package.launcher) {
@@ -526,7 +526,7 @@ mod tests {
     fn rollback_targets_the_configured_core_without_migrating_settings() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
-        let current = base.join("vodka-launcher.exe");
+        let current = base.join("RyujinXVI.exe");
         let sibling = base.join("vodka.exe");
         let chosen = base.join("separate/vodka.exe");
         let other = base.join("game.exe");
@@ -548,7 +548,7 @@ mod tests {
         .unwrap();
         fs::write(&file, &before).unwrap();
         let err = rollback_root(base, &current, &chosen).unwrap_err();
-        assert!(err.to_string().contains("reopen VODKA"));
+        assert!(err.to_string().contains("reopen RyujinXVI"));
         assert_eq!(fs::read(&file).unwrap(), before);
         let before = &before[3..];
         fs::write(&file, before).unwrap();
@@ -594,7 +594,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let current = root.join("portable.exe");
-        let canonical = root.join("vodka-launcher.exe");
+        let canonical = root.join("RyujinXVI.exe");
         let core = root.join("vodka.exe");
         let shaders = root.join("shader-replace");
         fs::write(&current, b"portable").unwrap();
@@ -616,7 +616,7 @@ mod tests {
         let locked = deny_rename(&canonical);
         for _ in 0..2 {
             let err = attempt().unwrap_err();
-            assert!(err.to_string().contains("vodka-launcher.exe"));
+            assert!(err.to_string().contains("RyujinXVI.exe"));
             assert_eq!(fs::read(&core).unwrap(), b"original");
             assert_eq!(fs::read(&canonical).unwrap(), b"installed");
             assert_eq!(fs::read(&current).unwrap(), b"portable");
@@ -674,7 +674,7 @@ mod tests {
     fn failed_launch_preserves_files_replaced_by_another_process() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("RyujinXVI.exe");
         let script = root.join("scripts/get-runtimes.ps1");
         let shader = root.join("shader-replace/0123456789abcdef.pixel.dxil");
         fs::write(&current, b"original launcher").unwrap();
@@ -717,7 +717,7 @@ mod tests {
     fn rollback_accepts_an_already_removed_new_file() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("RyujinXVI.exe");
         fs::write(&current, b"old").unwrap();
         let err = apply(package(), root, Some(&current), |_| {
             fs::remove_file(root.join("vodka.exe"))?;
@@ -745,7 +745,7 @@ mod tests {
         let core = root.join("vodka.exe");
         let portable = tempfile::tempdir().unwrap();
         let launcher_dir = if separate { portable.path() } else { root };
-        let current = launcher_dir.join("vodka-launcher.exe");
+        let current = launcher_dir.join("RyujinXVI.exe");
         let previous = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;launcher-config.json";
         fs::write(&current, previous).unwrap();
         fs::write(&core, b"original").unwrap();
@@ -793,7 +793,7 @@ mod tests {
             let original = [
                 "vodka.exe",
                 "renamed.exe",
-                "vodka-launcher.exe",
+                "RyujinXVI.exe",
                 "shader-replace/adc5c689b0552cc2.mesh.dxil",
                 "mods/sample.dll",
                 "cache/file",
@@ -819,7 +819,7 @@ mod tests {
             assert_eq!(old.exists(), blocked);
             if blocked {
                 assert_eq!(fs::read(&old).unwrap(), b"previous");
-                assert!(error.unwrap_err().to_string().contains("reopen VODKA"));
+                assert!(error.unwrap_err().to_string().contains("reopen RyujinXVI"));
             }
             for name in original {
                 assert_eq!(fs::read(root.join(name)).unwrap(), name.as_bytes());
@@ -837,7 +837,7 @@ mod tests {
     fn successful_install_preserves_unrelated_shader_and_user_state() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("RyujinXVI.exe");
         fs::write(&current, b"old launcher").unwrap();
         let custom = [
             "shader-replace/1111222233334444.pixel.dxil",
@@ -886,7 +886,7 @@ mod tests {
         // Keep the fixture hermetic: validate the launch target, never run it.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("RyujinXVI.exe");
         let core = root.join("vodka.exe");
         fs::write(&current, b"previous launcher").unwrap();
         fs::write(&core, b"previous runtime").unwrap();

@@ -17,6 +17,7 @@ mod save_import;
 mod settings;
 mod shortcut;
 mod updater;
+mod ryujinxvi;
 mod window_state;
 
 #[cfg(test)]
@@ -160,7 +161,7 @@ fn freeze_for_update<T>(state: &Launcher, update: impl FnOnce() -> Result<T>) ->
     let (_operation, mut frozen) =
         begin_operation(state, "Another installation or update is already in progress")
             .map_err(anyhow::Error::msg)?;
-    ensure!(!state.runner.busy(), "Stop VODKA before installing an update");
+    ensure!(!state.runner.busy(), "Stop RyujinXVI before installing an update");
     // A PC probe may be waiting on the NVIDIA driver. Never freeze editing
     // behind it. New probes must pass the settings gate after taking this lock.
     let checks = state.pc_checks.try_lock()
@@ -495,16 +496,24 @@ async fn install_update(
     .map_err(|error| error.to_string())?
 }
 
-/// Community links the launcher may open. Only these fixed URLs are accepted.
-const COMMUNITY_LINKS: &[(&str, &str)] = &[
-    ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
-    ("releases", "https://github.com/skuza-oss/vodka/releases"),
-    ("report-issue", diagnostics::ISSUE_URL),
-    ("fluxer", "https://fluxer.gg/KWtkSeP9"),
-    ("kofi", "https://ko-fi.com/skuza"),
-    ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
-    ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
-];
+/// Community links the launcher may open. Only these fixed destinations are accepted.
+fn community_link(name: &str) -> Option<String> {
+    let repo = updater::repo();
+    Some(match name {
+        "sdk-license" => "https://learn.microsoft.com/legal/windows-sdk/license".into(),
+        "releases" => format!("https://github.com/{repo}/releases"),
+        "report-issue" => diagnostics::issue_url(),
+        "github" => format!("https://github.com/{repo}"),
+        "docs" => format!("https://github.com/{repo}#readme"),
+        "docs-compilar" => format!("https://github.com/{repo}/blob/main/docs/COMPILAR.md"),
+        "docs-benchmarks" => format!("https://github.com/{repo}/blob/main/docs/BENCHMARKS.md"),
+        "discord" => ryujinxvi::DISCORD.into(),
+        "vodka-upstream" => "https://github.com/skuza-oss/vodka".into(),
+        "larpcity-releases" => "https://github.com/larpcity/larp/releases".into(),
+        "nvidia-driver" => "https://www.nvidia.com/en-us/geforce/drivers/".into(),
+        _ => return None,
+    })
+}
 
 /// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
 /// launcher's own folder when vodka.exe is not chosen yet.
@@ -555,11 +564,7 @@ fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSou
 #[tauri::command]
 fn open_link(name: String) -> Reply<()> {
     reply((|| {
-        let url = COMMUNITY_LINKS
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, url)| *url)
-            .context("Unknown link")?;
+        let url = community_link(&name).context("Unknown link")?;
         platform::open(url.as_ref())
     })())
 }
@@ -653,6 +658,7 @@ fn startup_failure(app: &AppHandle, error: anyhow::Error) {
 
 fn setup_launcher(app: &AppHandle) -> Result<()> {
     let base = platform::base_dir(&shortcut::launcher_path(app)?, || Ok(app.path().app_config_dir()?))?;
+    ryujinxvi::definir_base(&base);
     app.manage(Launcher::new(base));
     instance::enter(app)?;
     if platform::UPDATES { updater::cleanup_old_launcher(); }
@@ -740,9 +746,16 @@ fn main() {
             save_import::commands::preview_save_import,
             save_import::commands::import_save_slots,
             save_import::commands::open_saves_folder,
+            ryujinxvi::rxvi_estado,
+            ryujinxvi::rxvi_salvar_opcoes,
+            ryujinxvi::rxvi_aplicar_perfil,
+            ryujinxvi::rxvi_restaurar,
+            ryujinxvi::rxvi_preset_motor,
+            ryujinxvi::rxvi_compilacao,
+            ryujinxvi::rxvi_ferramenta,
         ])
         .run(tauri::generate_context!())
-        .expect("LARP Launcher failed to start");
+        .expect("RyujinXVI Launcher failed to start");
 }
 
 // Preserve existing installations without selecting a developer-specific drive
@@ -765,7 +778,9 @@ fn release_only_reuses_an_existing_legacy_configuration() {
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+    dir.join("launcher-config.json").is_file()
+        || dir.join("ryujinxvi-portable.txt").is_file()
+        || dir.join("vodka-portable.txt").is_file()
 }
 
 #[test]

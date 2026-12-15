@@ -2704,7 +2704,7 @@ fn block_counts() -> (u64, u64, u64, u64) {
 //
 // A descriptor can keep the same GPU VA through many builds. Publish its
 // complete owner only at retirement, for first builds, rebuilds and copies.
-// Adapted from VGLALALA/vodka-rdna 9cd83d07 and VODKA #1568.
+// Adapted from VGLALALA/vodka-rdna 9cd83d07 and RyujinXVI #1568.
 
 #[derive(Clone)]
 struct Shown {
@@ -3825,7 +3825,7 @@ fn fast_trace_flags(top: bool, flags: u32) -> u32 {
 }
 
 /// Adapted from iceboerg00/larp-amd 5414ec2 via VGLALALA/vodka-rdna 6b35050
-/// and VGLALALA's VODKA #1160.
+/// and VGLALALA's RyujinXVI #1160.
 /// DXR forbids adding compaction to a source built without it. Dropping
 /// it on Radeon can lose compacted copies, so rebuild on either mismatch
 /// with the flags already sized in `size_job`.
@@ -3856,7 +3856,7 @@ fn compactable_after_build(flags: u32, updating: bool, prev_compactable: bool) -
     if updating { prev_compactable } else { flags & ALLOW_COMPACTION != 0 }
 }
 
-// Tequila v0.2.0 (vaststudios, VODKA #669). Only allocate for an actual size query.
+// Tequila v0.2.0 (vaststudios, RyujinXVI #669). Only allocate for an actual size query.
 // Remember allocation failure as well, so one batch attempts it at most once.
 fn compaction_buffer<T>(
     post: &std::cell::OnceCell<Option<T>>,

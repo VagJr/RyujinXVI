@@ -106,6 +106,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
 #[cfg(windows)]
 pub(crate) fn is_managed_larp_env(upper_name: &str) -> bool {
     MANAGED_LARP_ENV_KEYS.contains(&upper_name)
+        || crate::ryujinxvi::opcoes::VARIAVEIS.contains(&upper_name)
         || SETTINGS
             .iter()
             .filter_map(|def| def.env)
@@ -192,7 +193,7 @@ pub(super) fn build(
         );
         #[cfg(windows)]
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full RyujinXVI-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -462,6 +463,9 @@ pub(super) fn build(
     if kind == Kind::Shaders {
         return Ok(child);
     }
+    // RyujinXVI: the core options of opcoes.ini, the priority class and the
+    // hardware profile shown in the F9 HUD. Last, so the port's values win.
+    crate::ryujinxvi::aplicar_no_jogo(&mut child);
     ctx.play(&mut child, config);
     child.args(["--console", &launch.console]);
     for (flag, value) in [

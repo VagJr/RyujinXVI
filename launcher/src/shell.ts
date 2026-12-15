@@ -60,11 +60,14 @@ import { state } from './state'
 import { type ProcessKind, type Tab } from './types'
 import { esc } from './ui'
 import { connectViews, type Page } from './views'
+import { refreshRyujin, ryujinPage } from './ryujinxvi/page'
+import { chatIcon, codeIcon, logoSvg, navIcon, rx } from './ryujinxvi/rx'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Play: { label: 'Play', icon: icons.play, page: playPage },
+  Ryujin: { label: 'RyujinXVI', icon: navIcon, page: ryujinPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
@@ -75,6 +78,7 @@ const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
 const app = document.querySelector<HTMLDivElement>('#app')!
 
 function getPageTitleHtml(): string {
+  if (state.tab === 'Ryujin') return esc(rx('RyujinXVI · Desempenho e port', 'RyujinXVI · Performance and port'))
   return esc(state.tab === 'Play' ? playHeading()[0] : t(state.tab))
 }
 
@@ -84,13 +88,15 @@ function getTopbarSubtitle(): string {
       return playHeading()[1]
     case 'System':
       return ''
+    case 'Ryujin':
+      return rx('Perfil do seu PC, opções do núcleo, shaders, presets e atualizações', 'Your PC profile, core options, shaders, presets and updates')
     case 'Settings':
       // Launcher writes load at startup; only the in-game F10 menu applies changes live.
       return state.process?.active && state.process.kind === 'play' ? t('Changes here apply the next time you start the game. Press F10 in game to change settings now.') : ''
     case 'Mods':
       return t('Changes apply the next time you play.')
     case 'Saves':
-      return t('VODKA backs up your saves before every import or update.')
+      return t('RyujinXVI backs up your saves before every import or update.')
     case 'Logs':
       return ''
   }
@@ -272,7 +278,7 @@ function drawPaletteDrawer(): void {
 
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'ryujin'
   }
 }
 
@@ -316,7 +322,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'ryujin'
   }
 
   scheduleColorSave()
@@ -398,6 +404,7 @@ function normalizeTab(value: string): Tab {
     case 'Runtimes': return 'System'
     case 'Console': return 'Logs'
     case 'Play':
+    case 'Ryujin':
     case 'Settings':
     case 'Saves':
     case 'Mods':
@@ -423,6 +430,7 @@ function selectTab(destination: string, focus = false): void {
     }
     if (state.tab === 'Saves') void refreshSaveSources()
     if (state.tab === 'Mods') void refreshMods()
+    if (state.tab === 'Ryujin') refreshRyujin()
   }
   if (focus) el('tab-' + next)?.focus()
   if (destination === 'Runtimes') el('runtime-section')?.scrollIntoView({ block: 'start' })
@@ -511,7 +519,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-reset': {
       const activePreset = detectActivePreset(state.config.theme)
       const custom = hasCustomTokenOverrides(state.config.theme)
-      state.config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
+      state.config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ryujin')
       applyThemeToDocument(state.config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
@@ -673,9 +681,12 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="${tx('Launcher navigation')}">
-          <div class="wordmark" data-tauri-drag-region aria-label="VODKA ${tx('by skuza')}">
-            <span class="wordmark-name" data-tauri-drag-region>VODKA</span>
-            <span class="wordmark-by" data-tauri-drag-region>${tx('by skuza')}</span>
+          <div class="wordmark rx-wordmark" data-tauri-drag-region aria-label="RyujinXVI">
+            ${logoSvg(42)}
+            <span class="rx-wordmark-text" data-tauri-drag-region>
+              <span class="wordmark-name" data-tauri-drag-region>Ryujin<span>XVI</span></span>
+              <span class="wordmark-by" data-tauri-drag-region>${esc(rx('port de compatibilidade', 'compatibility port'))}</span>
+            </span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="${tx('Primary views')}">
             ${Object.entries(pages).map(
@@ -693,13 +704,13 @@ function mountShell(): void {
           </nav>
           <div class="rail-footer">
             <div class="rail-links">
-              <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" title="${tx('Join the VODKA server on Fluxer')}">
-                <span class="rail-link-icon">${icons.fluxer}</span>
-                <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('VODKA community')}</small></span>
+              <button type="button" class="rail-link discord" data-action="open-link" data-link="discord" title="Discord RyujinXVI">
+                <span class="rail-link-icon">${chatIcon}</span>
+                <span class="rail-link-text"><strong>Discord</strong><small>${esc(rx('Comunidade RyujinXVI', 'RyujinXVI community'))}</small></span>
               </button>
-              <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" title="${tx('Support VODKA on Ko-fi')}">
-                <span class="rail-link-icon">${icons.kofi}</span>
-                <span class="rail-link-text"><strong>${tx('Support VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
+              <button type="button" class="rail-link github" data-action="open-link" data-link="github" title="GitHub RyujinXVI">
+                <span class="rail-link-icon">${codeIcon}</span>
+                <span class="rail-link-text"><strong>GitHub</strong><small>${esc(rx('Código, versões e guias', 'Code, releases and guides'))}</small></span>
               </button>
             </div>
             ${updateMenu()}

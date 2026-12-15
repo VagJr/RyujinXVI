@@ -631,7 +631,7 @@ mod sampler {
         if bytes >= 1 << 30 { format!("{:.1} GB", gb(bytes)) } else { format!("{} MB", bytes >> 20) }
     }
 
-    /// A pool's colour, harmonized with the VODKA launcher theme palette.
+    /// A pool's colour, harmonized with the RyujinXVI launcher theme palette.
     fn colour(pool: Pool) -> [u8; 3] {
         match pool {
             Pool::Streamed => [0xf9, 0x73, 0x16],   // Ember orange
@@ -835,6 +835,8 @@ mod sampler {
             if waiting > 0 {
                 rows.push(line("compiling", format!("{making} now, {} queued", waiting.saturating_sub(making)), Tone::Fixed));
             }
+            // RyujinXVI: the release and the hardware profile the launcher chose.
+            rows.push(line("RyujinXVI", crate::marca::linha_hud(COLUMNS as usize - 11), Tone::Dim));
             Panel { columns: COLUMNS, rows }
         }
     }

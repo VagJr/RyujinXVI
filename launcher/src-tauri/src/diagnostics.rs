@@ -13,13 +13,19 @@ use serde::Serialize;
 use std::{collections::VecDeque, fmt::Write, path::Path};
 use tauri::{State, async_runtime};
 
-// The repository disables blank issues. Use the bug form's actual field IDs.
-pub(crate) const ISSUE_URL: &str = concat!(
-    "https://github.com/skuza-oss/vodka/issues/new?template=bug_report.yml",
-    "&title=The%20game%20closed%20unexpectedly",
-    "&what=The%20game%20closed%20unexpectedly.%20See%20diagnostics%20below.",
-    "&logs=Review%20and%20paste%20the%20copied%20diagnostics%20here."
-);
+// The repository disables blank issues. Use the bug form's actual field IDs
+// (.github/ISSUE_TEMPLATE/bug_report.yml of the RyujinXVI repository).
+pub(crate) fn issue_url() -> String {
+    format!(
+        "https://github.com/{}/issues/new?template=bug_report.yml{}",
+        crate::updater::repo(),
+        concat!(
+            "&title=The%20game%20closed%20unexpectedly",
+            "&what=The%20game%20closed%20unexpectedly.%20See%20diagnostics%20below.",
+            "&logs=Review%20and%20paste%20the%20copied%20diagnostics%20here."
+        )
+    )
+}
 
 const MAX_LINES: usize = 100;
 const MAX_LINE_BYTES: usize = 4096;
@@ -207,7 +213,7 @@ fn report(
     let version = updater::CURRENT_VERSION;
     let runtime = runtime_version(build.as_deref(), launcher_build, version);
     let mut text = format!(
-        "VODKA diagnostics\nLauncher {version} (build {launcher_build})\nRuntime {runtime} (build {})\n\
+        "RyujinXVI diagnostics\nLauncher {version} (build {launcher_build})\nRuntime {runtime} (build {})\n\
          OS: {}\nGPU: {}\nVRAM (MiB): {}\nDriver: {}\nLogical cores: {}\n",
         build.as_deref().unwrap_or(UNKNOWN),
         scrub.line(&hw.os),

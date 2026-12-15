@@ -1,5 +1,5 @@
 /* ============================================================================
- * LARP Launcher — Monochrome Design Token System
+ * RyujinXVI Launcher — Design Token System (default: Ryujin, jade & dragon gold)
  * ----------------------------------------------------------------------------
  * Edit any block below (or use the in-app Palette Studio) to re-skin the
  * entire desktop launcher. Every surface, border, ink, control, and status
@@ -23,6 +23,24 @@
  * ============================================================================ */
 
 :root,
+:root[data-theme="ryujin"] {
+  color-scheme: dark;
+  --bg: #070d0d;
+  --bg-elevated: #0c1514;
+  --surface: #111d1c;
+  --surface-hover: #192826;
+  --border: #1e2e2c;
+  --border-strong: #334f4b;
+  --fg: #ecf5f2;
+  --fg-muted: #9db3ad;
+  --fg-subtle: #63807a;
+  --accent: #2fd6a3;
+  --accent-fg: #03140e;
+  --ok: #5ee08f;
+  --warn: #f0b941;
+  --danger: #f2706b;
+}
+
 :root[data-theme="ember"] {
   color-scheme: dark;
   --bg: #0c0b0a;

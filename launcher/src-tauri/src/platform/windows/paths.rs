@@ -59,9 +59,14 @@ pub fn initial(base: &Path) -> Config {
             PathBuf::new()
         }
     });
+    // RyujinXVI keeps saves and the F10 settings in %LOCALAPPDATA%\RyujinXVI\dados,
+    // the folder its earlier launcher scripts used, so nothing is lost on the move.
+    let ryujinxvi = env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("RyujinXVI").join("dados"));
     let data_dir = from_env("LARP_DATA_DIR")
+        .or_else(|| ryujinxvi.clone().filter(|d| d.is_dir()))
         .or_else(|| existing_subdir(&game_dir, "data"))
         .or_else(|| beside.and_then(|dir| existing_subdir(dir, "data")))
+        .or(ryujinxvi)
         .unwrap_or_else(|| base.join("data"));
     // A portable install keeps its cache beside the launcher (#709).
     let cache_dir = from_env("LARP_CACHE_DIR")
@@ -91,6 +96,7 @@ pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
     use std::fs;
     let mut candidates: Vec<(PathBuf, String)> = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        candidates.push((local.join("RyujinXVI").join("dados"), "RyujinXVI (AppData)".into()));
         candidates.push((local.join("larp").join("data"), "LarpCity (AppData)".into()));
         for entry in fs::read_dir(&local).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
